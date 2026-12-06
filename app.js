@@ -1,72 +1,671 @@
-const DEMO_SCENARIOS = window.WWSD_DEMO_SCENARIOS;
-const appEl=document.getElementById('app');
-const STORAGE='wwsd_live_session_v1';
-const SETTINGS='wwsd_live_settings_v1';
-const visualTheme=id=>window.WWSD_VISUAL_THEMES?.[id]||'paper';
-const safeText=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const localSettings=()=>{try{return JSON.parse(localStorage.getItem(SETTINGS)||'{}')}catch{return {}}};
-const cfg=window.WWSD_CONFIG||{};
-const config={url:localSettings().url||cfg.url||'',anonKey:localSettings().anonKey||cfg.anonKey||''};
-const A={view:'home',client:null,room:null,live:false,host:false,playerToken:null,hostToken:null,roomCode:'',roomId:'',state:null,demoStage:'lobby',demoRound:0,demoVotes:{},demoMode:'live',demoAsPlayer:true,draftSay:null,draftThink:null,language:localSettings().language||'safe',error:'',busy:false,channel:null,poll:null,inFlight:false,config,createMode:'live',createRounds:10,catalogCount:null,hostName:''};
-function toneText(value){
- let s=String(value??'');
- if(A.language==='safe'){
-  s=s.replace(/how the heck/gi,'how on earth').replace(/what the heck/gi,'what on earth')
-   .replace(/hecking/gi,'entire').replace(/read the email, bro/gi,'please read the email')
-   .replace(/trust me bro/gi,'unverified confidence').replace(/special snowflake/gi,'uniquely specialized')
-   .replace(/crying tears of bureaucratic joy/gi,'quietly celebrating')
-   .replace(/disaster/gi,'situation').replace(/nonsense/gi,'complexity');
- }
- return safeText(s);
+/* What Would SB Do? · front end
+   Same Supabase RPC contract as before: wwsd_create_room_v2, wwsd_join_room, wwsd_get_state,
+   wwsd_submit, wwsd_host_advance, wwsd_self_advance, wwsd_catalog_count. */
+
+const DEMO = window.WWSD_DEMO_SCENARIOS || [];
+const appEl = document.getElementById('app');
+const STORAGE = 'wwsd_live_session_v1';
+const SETTINGS = 'wwsd_live_settings_v1';
+const params = new URLSearchParams(location.search);
+const IS_HOST_PAGE = params.has('host');
+
+/* ---------- art direction ---------- */
+const THEME_ART = {
+  riddle: 'riddle-clerk', chaos: 'grin-auditor', meeting: 'meeting-rope', clock: 'deadline-wraith',
+  data: 'data-phantom', people: 'team-rescue', ai: 'boardroom', paper: 'boardroom',
+  contract: 'contract-baron', final: 'boardroom'
+};
+const CASE_ART = {
+  talent_deck: 'talent', pegasus_ramp: 'pegasus', dashboard_truth: 'dashboard', receipts_tracker: 'receipts',
+  demo_calendar: 'deadline-wraith', demo_document: 'riddle-clerk'
+};
+const OPPONENT = {
+  riddle: 'The Riddle Clerk', chaos: 'The Grin Auditor', clock: 'The Deadline Wraith', data: 'The Data Phantom',
+  contract: 'The Contract Baron', paper: 'The Paper Titan', ai: 'The Paper Titan', final: 'The Paper Titan'
+};
+const themeOf = id => (window.WWSD_VISUAL_THEMES || {})[id] || (id === 'demo_calendar' ? 'clock' : id === 'demo_document' ? 'riddle' : 'paper');
+const artOf = (id, size = '') => `art-${CASE_ART[id] || THEME_ART[themeOf(id)] || 'boardroom'}${size}.webp`;
+const revealArtOf = id => id === 'apocalypse' ? 'art-victory.webp' : artOf(id);
+
+/* ---------- helpers ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const settings = () => { try { return JSON.parse(localStorage.getItem(SETTINGS) || '{}'); } catch { return {}; } };
+const saveSettings = patch => { try { localStorage.setItem(SETTINGS, JSON.stringify({ ...settings(), ...patch })); } catch {} };
+const cfg = window.WWSD_CONFIG || {};
+const LETTERS = 'ABCD';
+
+const A = {
+  view: 'home', client: null, live: false, host: false, room: null, roomCode: '', roomId: '',
+  playerToken: null, hostToken: null, state: null,
+  demoStage: 'lobby', demoRound: 0, demoVotes: {},
+  draftSay: null, draftThink: null,
+  tone: settings().language === 'unfiltered' ? 'unfiltered' : 'safe',
+  busy: false, channel: null, poll: null, inFlight: false,
+  config: { url: settings().url || cfg.url || '', anonKey: settings().anonKey || cfg.anonKey || '' },
+  createMode: 'live', createRounds: 10, catalogCount: null, catalogError: false, hostName: '',
+  lastKey: '', lastRanks: {}
+};
+const linked = () => Boolean(A.config.url && A.config.anonKey);
+
+function tone(value) {
+  let s = String(value ?? '');
+  if (A.tone === 'safe') {
+    s = s.replace(/how the heck/gi, 'how on earth').replace(/what the heck/gi, 'what on earth')
+      .replace(/where the heck/gi, 'where on earth').replace(/who the heck/gi, 'who on earth')
+      .replace(/hecking /gi, 'entire ').replace(/read the email, bro/gi, 'please read the email')
+      .replace(/trust me bro/gi, 'unverified confidence').replace(/special snowflake/gi, 'uniquely specialized')
+      .replace(/crying tears of bureaucratic joy/gi, 'quietly celebrating');
+  }
+  return esc(s);
 }
-const makeRoom=()=>({code:'482619',room_id:'demo-room',mode:A.demoMode,stage:A.demoStage,round_idx:A.demoRound,total_rounds:DEMO_SCENARIOS.length,players_count:12,votes_count:9,host:true,leaderboard:makeDemoLeaders(),question:demoPublic(DEMO_SCENARIOS[A.demoRound]),submitted:!!A.demoVotes[A.demoRound],my_answers:A.demoVotes[A.demoRound]?{say:A.demoVotes[A.demoRound].say,think:A.demoVotes[A.demoRound].think}:null,distribution:{say:[3,2,6,1].map((count,idx)=>({idx,count})),think:[2,7,2,1].map((count,idx)=>({idx,count}))},reveal:demoReveal(DEMO_SCENARIOS[A.demoRound])});
-const demoPublic=s=>({id:s.id,title:s.title,time:s.time,story:s.story,icon:s.icon,art:s.art,say:s.say.map(v=>({text:v.text})),think:s.think.map(v=>({text:v.text}))});
-const demoReveal=s=>({say:s.say.map((x,idx)=>({idx,points:x.points})),think:s.think.map((x,idx)=>({idx,points:x.points})),real_say:s.real_say,real_think:s.real_think,roast:s.roast,twist:s.twist||null});
-function makeDemoLeaders(){const mine=Object.entries(A.demoVotes).reduce((sum,[idx,v])=>sum+DEMO_SCENARIOS[+idx].say[v.say].points+DEMO_SCENARIOS[+idx].think[v.think].points+95,0);return [{name:'Spreadsheet Overlord',score:1360,id:'demo1'},{name:'Escalation Specialist',score:1180,id:'demo2'},{name:'Meeting Survivor',score:1020,id:'demo3'},{name:'You (demo)',score:mine,id:'demo-me'}].sort((a,b)=>b.score-a.score)}
-const linked=()=>Boolean(A.config.url&&A.config.anonKey);
-function shell(content){appEl.innerHTML=`<header class="header"><div class="logo"><span class="mark">🎪</span><span>WWSD <span style="color:#9df3d5">LIVE</span></span></div><div class="header-right"><span class="pill ${A.live?'live':'demo'}">${A.live?'● CONNECTED GAME':linked()?'● LIVE READY':'● DEMO READY'}</span><button class="btn small ghost" data-action="language">${A.language==='safe'?'🛡️ HR-safe':'🌶️ Unfiltered'}</button><button class="btn small secondary" data-action="home">Home</button></div></header>${A.error?`<div class="notice error" role="alert">${safeText(A.error)}</div><div class="break"></div>`:''}${content}<footer class="footer">WWSD · A distinctly unofficial corporate survival simulator · Original, fictionalized workplace humor · No accounts required</footer>`}
-function introArena(){return `<div class="opening-arena" aria-label="Comic opening: SB stands in the center as fans raise SB signs"><div class="arena-halo"></div><div class="arena-title">ENTER THE OVERNIGHT AI LORD</div><img class="arena-sb" src="noir-hero-v2.png" alt="SB in a pointed-ear comic cowl"><div class="arena-crowd" aria-hidden="true">${Array.from({length:7},(_,i)=>`<div class="fan fan-${i+1}"><div class="fan-board">SB!</div><div class="fan-head"></div><div class="fan-body"></div></div>`).join('')}</div><div class="arena-floor"></div></div>`}
-function pageHome(){if(!new URLSearchParams(location.search).has('host'))return `${introArena()}<div class="player-entry"><section class="player-card"><div class="eyebrow">OVERNIGHT AI LORD · PLAYER ENTRANCE</div><h1 class="display">The case is <span class="mint">open.</span></h1><p class="sub">Two guesses each round: what SB says, and what he is really thinking. Your host will run the reveals.</p><label class="form-field"><span class="label">Six-digit case PIN</span><input class="code" id="joinCode" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off"></label><label class="form-field"><span class="label">Your alias</span><input id="joinName" maxlength="24" placeholder="The Spreadsheet Detective" autocomplete="nickname"></label><button class="btn full" data-action="join">Enter the case →</button><p class="tiny muted">No account needed. Ask your host for the PIN.</p><a class="host-link" href="?host=1">Hosting tonight? Open the host desk →</a></section><img class="player-art" src="noir-hero-v2.png" alt="Original masked office vigilante holding an approved case file"></div>`;return `${introArena()}<div class="hero"><section class="panel noir-hero"><div class="eyebrow">CASE FILE 001 · BUREAUCRACY NOIR · OVERNIGHT AI LORD</div><h1 class="display">What Would<br><span class="mint">SB Do?</span></h1><p class="sub">One real workday. Questionable priorities. Two guesses per round: what he says, and what he's actually thinking. Compete for the title of <b>Chief Circus Officer</b>.</p><div class="actions"><button class="btn" data-action="focusHost">Host a live case</button><button class="btn secondary" data-action="demo">Preview the 2-case demo</button></div><img class="noir-hero-art" src="noir-hero-v2.png" alt="Masked office vigilante with an approved case file"><p class="muted tiny">Choose the number of rounds, then create a live room. Share its PIN, then launch the game. The host controls reveals; players answer on their own devices.</p><div class="comic-gallery"><figure><img src="noir-meeting-rope.jpg" alt="SB rides a rope between endless meetings" loading="lazy"><figcaption>MEETING TO MEETING · NO ESCAPE</figcaption></figure><figure><img src="noir-team-rescue.jpg" alt="SB rescues the team from bureaucracy" loading="lazy"><figcaption>THE TEAM GETS OUT TOGETHER</figcaption></figure></div><div class="rule"></div><div class="cards"><div class="metric"><span class="micro">GAME BANK</span><strong>${A.catalogCount??'—'}</strong><span class="tiny muted">Available on the server</span></div><div class="metric"><span class="micro">ROUNDS</span><strong>YOUR CALL</strong><span class="tiny muted">2 to ${A.catalogCount??'available'} rounds</span></div><div class="metric"><span class="micro">MAX PLAYERS</span><strong>50</strong><span class="tiny muted">Per room</span></div></div></section><section class="panel stack" id="hostSetup"><div class="eyebrow">HOST A GAME</div><h2>Start a new circus</h2><p class="muted">Share a six-digit PIN, then run rounds live—or let colleagues play on their schedule.</p><div class="mode-choice"><button data-action="mode" data-value="live" class="${A.createMode==='live'?'active':''}">🎤 Host-paced</button><button data-action="mode" data-value="self" class="${A.createMode==='self'?'active':''}">🏃 Self-paced</button></div><label class="form-field"><span class="label">Number of questions</span><input id="roundCount" type="number" inputmode="numeric" min="2" max="${A.catalogCount??10}" value="${Math.min(A.createRounds,A.catalogCount??10)}" required><span class="tiny muted">Includes the final boss. ${A.catalogCount===null?'Checking the available question bank…':`Choose 2–${A.catalogCount} questions.`}</span></label><label class="form-field"><span class="label">Your nickname (host plays too)</span><input id="hostName" maxlength="24" placeholder="Host" value="${safeText(A.hostName)}"></label><button class="btn full" data-action="create" ${A.catalogCount===null?'disabled':''}>Create a game PIN</button><div class="rule"></div><div class="eyebrow">PLAYER ENTRANCE · JOIN A CASE</div><label class="form-field"><span class="label">Game PIN</span><input class="code" id="joinCode" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off"></label><label class="form-field"><span class="label">Your nickname</span><input id="joinName" maxlength="24" placeholder="Spreadsheet Overlord" autocomplete="nickname"></label><button class="btn secondary full" data-action="join">Join the room →</button><div class="notice">${linked()?'Live database configured. New sessions will synchronize across phones and browsers.':'Demo works immediately. Connect Supabase once to enable real shared game PINs and synced leaderboards.'}</div></section></div>`}
-function pageConfig(){return `<div class="panel setup stack"><div class="eyebrow">ONE-TIME HOST SETUP</div><h2>Make WWSD live</h2><p class="sub">The website is free to host on GitHub Pages. Supabase stores room state, votes and scores. You only need its <b>project URL</b> and <b>public publishable/anon key</b> here.</p><div class="notice warning"><b>Never use the service_role key.</b> Run the private SQL setup first. Keep its source out of your public GitHub repository because it contains the answer key.</div><label class="form-field"><span class="label">Supabase project URL</span><input id="configUrl" value="${safeText(A.config.url)}" placeholder="https://your-project.supabase.co"></label><label class="form-field"><span class="label">Public anon / publishable key</span><textarea id="configKey" rows="3" placeholder="sb_publishable_... or eyJ..."></textarea></label><div class="actions"><button class="btn" data-action="saveConfig">Save connection on this device</button><button class="btn ghost" data-action="home">Cancel</button></div><p class="muted tiny">These values are public client configuration, not secrets. For colleagues to play through your deployed URL, populate site/config.js before publishing. The private answer key stays in Supabase.</p></div>`}
-function scene(q){return `<div class="scene"><div><span class="time">${safeText(q.time)}</span><h2>${toneText(q.title)}</h2><p>${toneText(q.story)}</p></div><div class="art comic-scene-art theme-${visualTheme(q.id)}" aria-hidden="true"><div class="art-icon">${safeText(q.icon)}</div><div class="art-word">${toneText(q.art)}</div></div></div>`}
-function options(q,layer){let arr=q[layer]||[];const selected=layer==='say'?A.draftSay:A.draftThink;return `<section class="stack"><div class="step-title"><h3>${layer==='say'?'🎙️ Layer 1 — What does SB say or do?':'🧠 Layer 2 — What is he really thinking?'}</h3><span class="tag">500 pts max</span></div><div class="options">${arr.map((o,i)=>`<button class="opt ${selected===i?'selected':''}" data-action="option" data-layer="${layer}" data-value="${i}" aria-pressed="${selected===i}"><span class="letter">${String.fromCharCode(65+i)}</span><span>${toneText(o.text)}</span></button>`).join('')}</div></section>`}
-function stagePills(stage){return `<div class="stagebar">${[['question','① Voting'],['votes','② Group results'],['reveal','③ WWSD reveal'],['leaderboard','④ Rankings']].map(([k,v])=>`<span class="tag ${stage===k?'on':''}">${v}</span>`).join('')}</div>`}
-function gameHeader(s){return `<div class="modehead"><div><span class="eyebrow">${s.mode==='live'?'LIVE ROOM':'SELF-PACED ROOM'} · PIN <span class="kbd">${safeText(s.code)}</span></span><h2 style="margin:9px 0 0">${s.stage==='finished'?'Performance review':s.stage==='lobby'?'The waiting room':`Round ${Math.min(s.round_idx+1,s.total_rounds)} / ${s.total_rounds}`}</h2></div><div class="actions"><span class="pill">👥 ${s.players_count} players</span><span class="pill">${s.mode==='live'?'🎤 Host-paced':'🏃 Self-paced'}</span></div></div>`}
-function demoAdvance(){const old=A.demoStage; if(old==='lobby')A.demoStage='question';else if(old==='question')A.demoStage='votes';else if(old==='votes')A.demoStage='reveal';else if(old==='reveal')A.demoStage='leaderboard';else if(old==='leaderboard'){if(A.demoRound+1>=DEMO_SCENARIOS.length)A.demoStage='finished';else {A.demoRound++;A.demoStage='question';A.draftSay=null;A.draftThink=null;}}A.state=makeRoom();render()}
-function charts(q,dist,reveal){const label=k=>k==='say'?'What SB says':'What SB thinks';return `<div class="two-col">${['say','think'].map(k=>`<div class="panel inner"><div class="eyebrow">${label(k)}</div><h3>How the room voted</h3>${(q[k]||[]).map((o,i)=>{const n=dist?.[k]?.find(x=>x.idx===i)?.count||0;const total=Math.max(1,(dist?.[k]||[]).reduce((a,x)=>a+x.count,0));const pts=reveal?.[k]?.find(x=>x.idx===i)?.points||0;return `<div class="bar-item"><div class="bar-top"><span class="tiny">${String.fromCharCode(65+i)} · ${toneText(o.text)}</span><strong class="tiny">${n} · ${Math.round(n/total*100)}%</strong></div><div class="bar-track"><div class="bar-fill ${reveal&&pts===500?'correct':reveal&&pts===250?'partial':''}" style="width:${n/total*100}%"></div></div>${reveal&&pts>0?`<div class="tiny" style="color:${pts===500?'#a5f5d6':'#f5c276'}">${pts===500?'★ Exact match':'◐ Partial credit'}</div>`:''}</div>`}).join('')}</div>`).join('')}</div>`}
-function uniqueTitle(score,rank,review=[]){if(rank===1)return 'Chief Circus Officer';const misses=review.filter(x=>x.say_points+x.think_points<500);if(misses.some(x=>x.scenario_id==='ai'))return 'Director of Unnecessary AI Workshops';if(misses.some(x=>x.scenario_id==='meeting'))return 'VP of Meeting Referendums';if(misses.some(x=>x.scenario_id==='approval'))return 'Senior Approval Approval Specialist';if(score<2700)return 'VP of Premature Escalations';if(score<4800)return 'Director of Meetings That Could Be Emails';if(score<7200)return 'Keeper of the Missing Standard Work';return 'Executive Vice President of Common Sense'}
-function leaderboard(s){let rows=s.leaderboard||[];const myId=A.live?A.room?.player_id:'demo-me';return `<div class="panel"><div class="eyebrow">THE CIRCUS RANKINGS</div><h2>Who actually knows SB?</h2>${rows.length?rows.map((p,i)=>`<div class="leader-row ${myId===p.id?'me':''}" style="animation-delay:${i*.07}s"><div class="leader-name"><span class="medal">${['🥇','🥈','🥉'][i]||(i+1)+'.'}</span><span><b>${safeText(p.name)}</b>${i===0?'<div class="tiny muted">Currently running the circus</div>':''}</span></div><span class="leader-points">${Number(p.score||0).toLocaleString()}</span></div>`).join(''):'<div class="notice">No players have joined yet.</div>'}</div>`}
-function reveal(q,s){const r=s.reveal;const mine=s.my_answers;let note='';if(mine&&r){const score=(r.say.find(x=>x.idx===mine.say)?.points||0)+(r.think.find(x=>x.idx===mine.think)?.points||0);note=`<div class="notice"><b>Your accuracy this round:</b> ${score}/1,000${s.mode==='live'?' + speed bonus':''}. ${score===1000?'Disturbingly accurate.':score>=500?'Your circus instincts are developing.':'Have you considered attending fewer meetings?'}</div>`}return `<div class="stack"><div class="meme punch theme-${visualTheme(q.id)}"><div class="m-icon">${safeText(q.icon)}</div><strong>${toneText(r.roast)}</strong><small>OFFICIAL WWSD REVEAL</small></div><div class="two-col"><div class="panel inner"><div class="micro">WHAT HE ACTUALLY DOES</div><p class="reveal-quote">“${toneText(r.real_say)}”</p></div><div class="panel inner"><div class="micro">WHAT HE IS THINKING</div><p class="reveal-quote">“${toneText(r.real_think)}”</p></div></div>${r.twist?`<div class="notice"><b>Real-life plot twist:</b> ${toneText(r.twist)}</div>`:''}${note}</div>`}
-function rankEnd(s){const ranks=s.leaderboard||[];let me=ranks.find(x=>x.id===(A.live?A.room?.player_id:'demo-me'));const idx=me?ranks.indexOf(me)+1:null;const score=me?.score||0;const rank=idx||0;const review=s.review||[];const title=uniqueTitle(score,rank,review);let pattern='';if(rank===1)pattern='Exceptional predictive instincts. Unfortunately, you have now inherited everyone else’s problems.';else if(score<3000)pattern='Strong enthusiasm. Recommended action: a meeting to investigate why every meeting was necessary.';else pattern='Capable of surviving a cross-functional initiative with only minor emotional damage.';const misses=review.filter(x=>x.say_points+x.think_points<750);const personal=misses.length?`<div class="panel inner" style="text-align:left"><div class="eyebrow">DEVELOPMENT OPPORTUNITIES</div>${misses.slice(0,3).map(x=>`<p class="tiny">📎 ${safeText(x.title)} — apparently SB is harder to predict than expected.</p>`).join('')}</div>`:'';return `<div class="panel stack center end-card"><div class="eyebrow">CONFIDENTIAL · UNOFFICIAL PERFORMANCE REVIEW</div><div style="font-size:70px">${rank===1?'🏆':'🎪'}</div><h2>${safeText(title)}</h2><div class="big-score">${Number(score).toLocaleString()}</div><p class="muted">${rank?'Final position: #'+rank+' of '+ranks.length:'Live session complete'}</p><p class="sub">${safeText(pattern)}</p>${personal}<div class="actions" style="justify-content:center"><button class="btn" data-action="copyResult">📋 Copy my result</button><button class="btn secondary" data-action="home">Return to lobby</button></div></div>`}
-function contentRoom(){const s=A.state;if(!s)return `<div class="panel waiting pulse"><h2>Connecting to the circus…</h2></div>`;let content=`<div class="stack">${gameHeader(s)}`;if(s.stage==='lobby'){content+=`<div class="two-col"><div class="panel stack center"><div class="micro">SHARE THIS GAME PIN</div><div class="codeblock">${safeText(s.code)}</div><p class="muted">Colleagues enter this PIN at the same site. No login required.</p><div class="actions" style="justify-content:center"><button class="btn secondary" data-action="copyPin">📋 Copy PIN</button><button class="btn ghost" data-action="copyInvite">🔗 Copy invite link</button></div></div><div class="panel stack"><div class="eyebrow">WHO'S JOINED?</div><h3>${s.players_count} players in the lobby</h3><p class="sub">${s.mode==='live'?`The host starts all ${s.total_rounds} rounds. Everybody sees votes, reveals and rankings together.`:`Players take the same ${s.total_rounds} rounds at their own pace. Scores share one board.`}</p>${s.host&&s.mode==='live'?'<button class="btn full" data-action="advance">Launch the circus ▶</button>':''}${s.mode==='self'?'<div class="notice">Room created. Share the PIN; players can start immediately.</div>':''}</div></div>`}
-else if(s.stage==='finished'){content+=rankEnd(s)+leaderboard(s)}
-else if(s.mode==='self'&&s.host&&!s.question){content+=`<div class="panel stack"><div class="eyebrow">SELF-PACED HOST</div><h2>Let the game begin.</h2><p>Share PIN <b>${safeText(s.code)}</b>. Players progress independently. This leaderboard updates as they submit.</p><button class="btn" data-action="copyInvite">Copy invitation link</button></div>${leaderboard(s)}`}
-else{const q=s.question;if(q){content+=stagePills(s.stage)+scene(q); if(s.stage==='question'){
- if(!s.submitted&&(A.room?.player_token||!A.live))content+=`<div class="panel stack">${options(q,'say')}<div class="rule"></div>${options(q,'think')}<button class="btn full" data-action="submit" ${A.draftSay===null||A.draftThink===null?'disabled':''}>Lock both answers 🔒</button><p class="tiny muted">One submission per round. In live mode, earlier correct answers earn a small speed bonus. You cannot change your votes after submitting.</p></div>`;
- else content+=`<div class="panel waiting"><div style="font-size:56px">⏳</div><h3>${s.submitted?'Votes locked!':'Voting is open'}</h3><p class="muted">${s.submitted?'Waiting for the host to close voting.':'Players are choosing what SB would say and think.'}</p>${s.host?`<p class="micro">${s.votes_count} / ${s.players_count} voted</p>`:''}</div>`;
- } else if(s.stage==='votes'){content+=`<div class="eyebrow">VOTING CLOSED · CORRECT ANSWERS STILL HIDDEN</div>${charts(q,s.distribution,null)}<div class="notice">The group has spoken. Has the group actually met SB?</div>`}
- else if(s.stage==='reveal'){content+=charts(q,s.distribution,s.reveal)+reveal(q,s)}
- else if(s.stage==='leaderboard'){content+=leaderboard(s)}
- if(s.mode==='self'&&A.room?.player_token&&s.stage==='reveal'){content+='<button class="btn full" data-action="selfNext">Next scenario →</button>'}
- if(s.mode==='live'&&s.host){const actionMap={question:'Close voting & show results',votes:'Reveal SB’s actual answers',reveal:'Show live leaderboard',leaderboard:(s.round_idx+1===s.total_rounds?'Finish game 🏆':'Launch next round →')};content+=`<div class="panel soft"><div class="modehead"><div><div class="eyebrow">HOST CONTROLS</div><strong>${safeText(actionMap[s.stage]||'Next')}</strong></div><button class="btn" data-action="advance">${safeText(actionMap[s.stage]||'Next')} →</button></div></div>`}
- }
- }
- content+='</div>';return content}
-function render(){try{let html;if(A.view==='home')html=pageHome();else if(A.view==='config')html=pageConfig();else if(A.view==='room')html=contentRoom();else html='<div class="panel">Unknown screen</div>';shell(html)}catch(e){appEl.innerHTML='<div class="panel"><h2>Something went wrong</h2><pre>'+safeText(e.message)+'</pre><button onclick="location.reload()">Reload</button></div>';console.error(e)}}
-async function ensureClient(){if(A.client)return A.client; if(!linked())throw Error('Live game is not connected. Open Live setup and add your Supabase public credentials, or try the demo.');const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2');A.client=createClient(A.config.url,A.config.anonKey,{auth:{persistSession:false,autoRefreshToken:false}});return A.client}
-async function rpc(name,args){const c=await ensureClient();const {data,error}=await c.rpc(name,args);if(error)throw Error(error.message||'Database request failed');return data}
-async function getState(force=false){if(!A.live){A.state=makeRoom();if(force)render();return}if(A.inFlight)return;A.inFlight=true;try{const next=await rpc('wwsd_get_state',{p_code:A.roomCode,p_token:A.playerToken,p_host_token:A.hostToken});let changed=JSON.stringify(next)!==JSON.stringify(A.state);if(A.state?.round_idx!==next.round_idx){A.draftSay=null;A.draftThink=null;}A.state=next;if(changed||force)render()}catch(e){A.error=e.message;render()}finally{A.inFlight=false}}
-function saveSession(){if(!A.live)return;localStorage.setItem(STORAGE,JSON.stringify({code:A.roomCode,room_id:A.roomId,player_id:A.room?.player_id,host:A.host,hostToken:A.hostToken,playerToken:A.playerToken}))}
-function endChannel(){if(A.channel&&A.client){A.client.removeChannel(A.channel);A.channel=null;}if(A.poll){clearInterval(A.poll);A.poll=null}}
-function startSync(){endChannel();if(!A.live||!A.client)return;A.channel=A.client.channel('wwsd-events-'+A.roomId).on('postgres_changes',{event:'INSERT',schema:'public',table:'wwsd_events',filter:`room_id=eq.${A.roomId}`},()=>getState()).subscribe();A.poll=setInterval(()=>{if(!document.hidden)getState()},4000)}
-async function enterLive(data,host){A.live=true;A.host=host;A.room=data;A.roomId=data.room_id;A.roomCode=data.code;A.hostToken=data.host_token||null;A.playerToken=data.player_token||null;A.view='room';A.draftSay=null;A.draftThink=null;A.error='';saveSession();await getState(true);startSync()}
-async function task(fn){if(A.busy)return;A.busy=true;A.error='';try{await fn()}catch(e){A.error=e.message||String(e)}finally{A.busy=false;render()}}
-function resultCopy(){const s=A.state;const rows=s?.leaderboard||[];const me=rows.find(x=>x.id===(A.live?A.room?.player_id:'demo-me'));const rank=me?rows.indexOf(me)+1:0;return `◈ WWSD: The Corporate Circus\n${me?.name||'Host'} earned ${me?.score||0} points${rank?' · Rank #'+rank:''}\nTitle: ${uniqueTitle(me?.score||0,rank)}\nNot my circus. Somehow my leaderboard.`}
-async function onAction(btn){const a=btn.dataset.action; if(a==='home'){endChannel();A.view='home';A.error='';render();return}if(a==='language'){A.language=A.language==='safe'?'unfiltered':'safe';localStorage.setItem(SETTINGS,JSON.stringify({...localSettings(),language:A.language}));render();return}if(a==='focusHost'){document.getElementById('hostSetup')?.scrollIntoView({behavior:'smooth',block:'start'});document.getElementById('roundCount')?.focus();return}if(a==='mode'){A.hostName=document.getElementById('hostName')?.value||A.hostName;A.createRounds=Number(document.getElementById('roundCount')?.value)||A.createRounds;A.createMode=btn.dataset.value;render();return}if(a==='config'){A.view='config';A.error='';render();return}if(a==='saveConfig'){const url=document.getElementById('configUrl').value.trim().replace(/\/$/,'');const anonKey=document.getElementById('configKey').value.trim()||A.config.anonKey;if(!/^https:\/\/.+\.supabase\.co$/.test(url)||!anonKey) {A.error='Enter a valid Supabase project URL and public anon/publishable key.';render();return}A.config={url,anonKey};A.client=null;localStorage.setItem(SETTINGS,JSON.stringify({...localSettings(),...A.config}));A.view='home';render();return}if(a==='demo'){A.live=false;A.host=true;A.room=null;A.roomCode='482619';A.demoStage='lobby';A.demoRound=0;A.demoVotes={};A.draftSay=null;A.draftThink=null;A.demoMode='live';A.view='room';A.state=makeRoom();render();return}if(a==='create'){await task(async()=>{const hostName=document.getElementById('hostName')?.value.trim()||'Host';const rounds=Number(document.getElementById('roundCount')?.value);if(!Number.isInteger(rounds)||rounds<2||rounds>(A.catalogCount??10))throw Error(`Choose between 2 and ${A.catalogCount??10} questions.`);A.createRounds=rounds;const r=await rpc('wwsd_create_room_v2',{p_mode:A.createMode,p_rounds:rounds});const p=await rpc('wwsd_join_room',{p_code:r.code,p_name:hostName});await enterLive({...r,...p},true)});return}if(a==='join'){let code=document.getElementById('joinCode')?.value.trim();let name=document.getElementById('joinName')?.value.trim();await task(async()=>{if(!/^\d{6}$/.test(code)||!name)throw Error('Enter a six-digit room PIN and a nickname.');const r=await rpc('wwsd_join_room',{p_code:code,p_name:name});await enterLive(r,false)});return}if(a==='option'){let i=Number(btn.dataset.value);if(btn.dataset.layer==='say')A.draftSay=i;else A.draftThink=i;render();return}if(a==='submit'){await task(async()=>{if(A.draftSay===null||A.draftThink===null)throw Error('Choose one answer in both layers.');if(A.live){await rpc('wwsd_submit',{p_code:A.roomCode,p_token:A.playerToken,p_say:A.draftSay,p_think:A.draftThink});await getState(true)}else{A.demoVotes[A.demoRound]={say:A.draftSay,think:A.draftThink};A.state=makeRoom()}});return}if(a==='advance'){await task(async()=>{if(A.live){await rpc('wwsd_host_advance',{p_code:A.roomCode,p_host_token:A.hostToken});await getState(true)}else demoAdvance()});return}if(a==='selfNext'){await task(async()=>{await rpc('wwsd_self_advance',{p_code:A.roomCode,p_token:A.playerToken});A.draftSay=null;A.draftThink=null;await getState(true)});return}if(a==='copyPin'){await navigator.clipboard.writeText(A.state.code);A.error='';return}if(a==='copyInvite'){let url=location.origin+location.pathname+'?room='+encodeURIComponent(A.state.code);await navigator.clipboard.writeText(url);return}if(a==='copyResult'){await navigator.clipboard.writeText(resultCopy());return}}
-document.addEventListener('click',e=>{let btn=e.target.closest('[data-action]');if(btn)onAction(btn).catch(err=>{A.error=err.message;render()})});
-async function loadCatalog(){if(!linked()||!new URLSearchParams(location.search).has('host'))return;try{const count=Number(await rpc('wwsd_catalog_count',{}));if(Number.isInteger(count)&&count>=2){A.catalogCount=count;A.createRounds=Math.min(A.createRounds,count);if(A.view==='home')render()}}catch(e){A.catalogCount=null;if(A.view==='home'){A.error='Host options are unavailable until the database update is applied.';render()}}}
-async function boot(){const roomFromUrl=new URLSearchParams(location.search).get('room');render();if(roomFromUrl&&/^\d{6}$/.test(roomFromUrl)){document.getElementById('joinCode').value=roomFromUrl;}let saved;try{saved=JSON.parse(localStorage.getItem(STORAGE)||'null')}catch{}if(saved?.code&&linked())try{await ensureClient();A.live=true;A.host=!!saved.host;A.room=saved;A.roomCode=saved.code;A.roomId=saved.room_id;A.hostToken=saved.hostToken;A.playerToken=saved.playerToken;A.view='room';await getState(true);startSync()}catch(e){A.view='home';A.live=false;A.error='Previous session unavailable: '+e.message;render()}}
-boot();loadCatalog();
 
+function splitTime(label) {
+  const [time, ...rest] = String(label || '').split('·').map(x => x.trim());
+  return { time: time || '', where: rest.join(' · ') };
+}
+function minutesOf(label) {
+  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)/i.exec(String(label || ''));
+  if (!m) return null;
+  let h = +m[1] % 12; if (m[3].toUpperCase() === 'PM') h += 12;
+  return h * 60 + +m[2];
+}
 
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2200);
+}
+function fail(msg) { toast(msg); }
 
+/* ---------- demo room ---------- */
+function demoPublic(s) { return { id: s.id, title: s.title, time: s.time, story: s.story, art: s.art, say: s.say.map(v => ({ text: v.text })), think: s.think.map(v => ({ text: v.text })) }; }
+function demoReveal(s) { return { say: s.say.map((x, idx) => ({ idx, points: x.points })), think: s.think.map((x, idx) => ({ idx, points: x.points })), real_say: s.real_say, real_think: s.real_think, roast: s.roast, twist: s.twist || null }; }
+function demoLeaders() {
+  const mine = Object.entries(A.demoVotes).reduce((sum, [i, v]) => sum + DEMO[+i].say[v.say].points + DEMO[+i].think[v.think].points + (v.say !== null ? 90 : 0), 0);
+  const base = [['Priya', 640, 1360], ['Marcus', 560, 1180], ['Dana', 520, 1020], ['Theo', 260, 770], ['Ines', 250, 520]];
+  const r = A.demoRound + (A.demoStage === 'leaderboard' || A.demoStage === 'finished' ? 1 : 0);
+  const rows = base.map(([name, a, b], i) => ({ name, id: 'd' + i, score: r === 0 ? 0 : r === 1 ? a : b }));
+  rows.push({ name: 'You', id: 'demo-me', score: mine });
+  return rows.sort((a, b) => b.score - a.score);
+}
+function makeDemoRoom() {
+  const s = DEMO[A.demoRound];
+  const v = A.demoVotes[A.demoRound];
+  return {
+    code: '482619', room_id: 'demo', mode: 'live', stage: A.demoStage, round_idx: A.demoRound, total_rounds: DEMO.length,
+    players_count: 6, votes_count: v ? 6 : 5, host: true, demo: true, leaderboard: demoLeaders(),
+    question: demoPublic(s), submitted: !!v, my_answers: v || null,
+    distribution: { say: [3, 1, 0, 2].map((count, idx) => ({ idx, count })), think: [2, 3, 0, 1].map((count, idx) => ({ idx, count })) },
+    reveal: demoReveal(s), review: []
+  };
+}
+function demoAdvance() {
+  const order = ['lobby', 'question', 'votes', 'reveal', 'leaderboard'];
+  if (A.demoStage === 'leaderboard') {
+    if (A.demoRound + 1 >= DEMO.length) A.demoStage = 'finished';
+    else { A.demoRound++; A.demoStage = 'question'; A.draftSay = null; A.draftThink = null; }
+  } else if (A.demoStage !== 'finished') A.demoStage = order[order.indexOf(A.demoStage) + 1];
+  A.state = makeDemoRoom(); render();
+}
+
+/* ---------- option order (stable shuffle per room) ---------- */
+function optionOrder(q, layer) {
+  const order = (q[layer] || []).map((_, i) => i);
+  let hash = 2166136261;
+  for (const ch of `${A.state?.room_id || A.roomId || 'demo'}:${q.id}:${layer}`) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619) >>> 0;
+  for (let i = order.length - 1; i > 0; i--) {
+    hash = (hash + 0x6D2B79F5) >>> 0; let v = hash;
+    v = Math.imul(v ^ (v >>> 15), v | 1); v ^= v + Math.imul(v ^ (v >>> 7), v | 61);
+    const j = ((v ^ (v >>> 14)) >>> 0) % (i + 1);[order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
+
+/* ---------- shared pieces ---------- */
+function masthead(right = '') {
+  return `<header class="mast">
+    <a class="brand" href="${IS_HOST_PAGE ? '?host=1' : './'}" data-action="home" aria-label="What Would SB Do? home">
+      <span class="wordmark">WWSD</span><span class="brand-sub">What Would SB Do?</span>
+    </a>
+    <div class="mast-right">${right}
+      <button class="tone" data-action="tone" aria-pressed="${A.tone === 'unfiltered'}" title="Language">${A.tone === 'safe' ? 'Office-safe' : 'Unfiltered'}</button>
+    </div>
+  </header>`;
+}
+function foot() {
+  return `<footer class="foot"><button class="link" data-action="about">About</button>${IS_HOST_PAGE ? '<a class="link" href="./">Player entrance</a>' : '<a class="link" href="?host=1">Host a game</a>'}</footer>`;
+}
+
+function dayline(q, s) {
+  const m = minutesOf(q?.time);
+  if (m === null) return '';
+  const start = 8 * 60, end = 17 * 60;
+  const pct = Math.max(0, Math.min(100, (m - start) / (end - start) * 100));
+  const ticks = [8, 10, 12, 14, 16].map(h => `<span style="left:${(h * 60 - start) / (end - start) * 100}%">${h > 12 ? h - 12 : h}${h >= 12 ? 'p' : 'a'}</span>`).join('');
+  return `<div class="dayline" aria-label="Time of day ${esc(splitTime(q.time).time)}"><div class="dayline-track"><i style="width:${pct}%"></i><b style="left:${pct}%"></b></div><div class="dayline-ticks">${ticks}<span style="left:100%">5p</span></div></div>`;
+}
+
+function caseHeader(s, q) {
+  const { time, where } = splitTime(q.time);
+  const n = Math.min(s.round_idx + 1, s.total_rounds);
+  return `<div class="casehead"><span class="caption amber">${esc(time)}</span><span class="caption">${esc(where)}</span><span class="casecount">Case ${n} of ${s.total_rounds}</span></div>`;
+}
+
+function scenePanel(s, q, size = 'full') {
+  const theme = themeOf(q.id);
+  const opp = OPPONENT[theme];
+  return `<section class="scene scene-${size} theme-${theme}">
+    <figure class="panel-art"><img src="${artOf(q.id, size === 'full' ? '' : '-sm')}" alt="" ${size === 'full' ? '' : 'loading="lazy"'}>
+      <span class="sfx">${tone(q.art)}</span>
+      ${opp ? `<span class="opponent">vs. ${esc(opp)}</span>` : ''}
+    </figure>
+    <div class="scene-text">
+      ${caseHeader(s, q)}
+      <h1 class="case-title">${tone(q.title)}</h1>
+      ${size === 'full' ? `<p class="narration">${tone(q.story)}</p>` : ''}
+    </div>
+  </section>`;
+}
+
+/* Speech balloon (say) and thought cloud (think) */
+function balloon(layer, inner, extra = '') {
+  const say = layer === 'say';
+  return `<section class="balloon ${say ? 'speech' : 'thought'} ${extra}">
+    <header class="balloon-head"><span class="balloon-kicker">${say ? 'SB says' : 'SB thinks'}</span><span class="balloon-q">${say ? 'What does he say or do?' : "What's he really thinking?"}</span></header>
+    ${inner}
+    ${say ? '<span class="tail" aria-hidden="true"></span>' : '<span class="puffs" aria-hidden="true"><i></i><i></i><i></i></span>'}
+  </section>`;
+}
+
+function choiceList(q, layer, canVote) {
+  const sel = layer === 'say' ? A.draftSay : A.draftThink;
+  return `<div class="choices" role="group" aria-label="${layer === 'say' ? 'What SB says' : 'What SB thinks'}">${optionOrder(q, layer).map((src, i) =>
+    `<button class="choice ${sel === src ? 'on' : ''}" ${canVote ? `data-action="option" data-layer="${layer}" data-value="${src}"` : 'disabled'} aria-pressed="${sel === src}">
+      <span class="key">${LETTERS[i]}</span><span class="txt">${tone(q[layer][src].text)}</span></button>`).join('')}</div>`;
+}
+
+function barList(q, layer, dist, reveal, mine) {
+  const rows = dist?.[layer] || [];
+  const total = Math.max(1, rows.reduce((a, x) => a + x.count, 0));
+  return `<div class="bars">${optionOrder(q, layer).map((src, i) => {
+    const n = rows.find(x => x.idx === src)?.count || 0;
+    const pts = reveal ? (reveal[layer].find(x => x.idx === src)?.points || 0) : null;
+    const cls = pts === 500 ? 'exact' : pts === 250 ? 'close' : reveal ? 'miss' : '';
+    const pct = Math.round(n / total * 100);
+    return `<div class="bar ${cls} ${mine === src ? 'mine' : ''}">
+      <div class="bar-row"><span class="key">${LETTERS[i]}</span><span class="txt">${tone(q[layer][src].text)}</span><span class="pct">${pct}%</span></div>
+      <div class="bar-track"><i style="--w:${pct}%"></i></div>
+      ${pts === 500 ? '<span class="verdict">Exact</span>' : pts === 250 ? '<span class="verdict">Close</span>' : ''}${mine === src ? '<span class="you-tag">Your pick</span>' : ''}
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function myRoundScore(s) {
+  const r = s.reveal, m = s.my_answers;
+  if (!r || !m) return null;
+  const sp = r.say.find(x => x.idx === m.say)?.points || 0;
+  const tp = r.think.find(x => x.idx === m.think)?.points || 0;
+  return { sp, tp, total: sp + tp };
+}
+const pointWord = p => p === 500 ? 'Exact' : p === 250 ? 'Close' : 'Miss';
+
+/* ---------- home: host desk ---------- */
+function pageHostHome() {
+  const max = A.catalogCount ?? 10;
+  const rounds = Math.min(A.createRounds, max);
+  const villains = [['contract-baron', 'The Contract Baron'], ['data-phantom', 'The Data Phantom'], ['deadline-wraith', 'The Deadline Wraith'], ['riddle-clerk', 'The Riddle Clerk'], ['grin-auditor', 'The Grin Auditor']];
+  const status = !linked() ? 'Not connected. The demo still works.' : A.catalogError ? 'Can’t reach the case bank right now.' : A.catalogCount === null ? 'Opening the case bank…' : `${A.catalogCount} cases on file`;
+  return `${masthead()}
+  <main class="cover">
+    <section class="cover-art" aria-hidden="true"><div class="burst"></div><img src="art-sb-hero.webp" alt=""></section>
+    <section class="cover-copy">
+      <p class="issue">No. 01 <span>Bureaucracy Noir</span></p>
+      <h1 class="cover-title">What<br>Would<br><em>SB</em> Do?</h1>
+      <p class="cover-dek">One workday. A stack of cases. Guess what he says, and what he’s really thinking.</p>
+      <form class="desk" data-form="create" onsubmit="return false">
+        <div class="seg" role="radiogroup" aria-label="Pace">
+          <button type="button" role="radio" aria-checked="${A.createMode === 'live'}" class="${A.createMode === 'live' ? 'on' : ''}" data-action="mode" data-value="live"><b>Live</b><small>You run the reveals on the big screen</small></button>
+          <button type="button" role="radio" aria-checked="${A.createMode === 'self'}" class="${A.createMode === 'self' ? 'on' : ''}" data-action="mode" data-value="self"><b>Self-paced</b><small>Everyone plays on their own time</small></button>
+        </div>
+        <div class="desk-row">
+          <div class="field"><span class="label">Cases</span>
+            <div class="stepper"><button type="button" data-action="rounds" data-value="-1" aria-label="Fewer cases">−</button><output id="roundOut">${rounds}</output><button type="button" data-action="rounds" data-value="1" aria-label="More cases">+</button></div>
+          </div>
+          <label class="field grow"><span class="label">Your name (you play too)</span><input id="hostName" maxlength="24" placeholder="Host" value="${esc(A.hostName)}" autocomplete="nickname"></label>
+        </div>
+        <button class="btn big" data-action="create" ${A.catalogCount === null || A.busy ? 'disabled' : ''}>Open the case file</button>
+        <p class="desk-status">${esc(status)} <span class="sep">/</span> <button type="button" class="link" data-action="demo">Play the two-case demo</button></p>
+      </form>
+    </section>
+  </main>
+  <section class="issue-strip" aria-label="In this issue">
+    <h2 class="strip-title">In this issue</h2>
+    <div class="strip">${villains.map(([f, n]) => `<figure><img src="art-${f}-sm.webp" alt="${esc(n)}" loading="lazy"><figcaption>${esc(n)}</figcaption></figure>`).join('')}</div>
+  </section>
+  ${foot()}`;
+}
+
+/* ---------- home: player entrance ---------- */
+function pagePlayerHome() {
+  return `${masthead()}
+  <main class="entrance">
+    <section class="entrance-art" aria-hidden="true"><div class="burst"></div><img src="art-sb-hero.webp" alt=""></section>
+    <section class="entrance-card">
+      <p class="issue">No. 01 <span>Bureaucracy Noir</span></p>
+      <h1 class="cover-title small">What Would <em>SB</em> Do?</h1>
+      <form class="join" onsubmit="return false">
+        <label class="field"><span class="label">Game PIN</span><input class="pin" id="joinCode" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off" value="${esc(params.get('room') || '')}"></label>
+        <label class="field"><span class="label">Your name</span><input id="joinName" maxlength="24" placeholder="The Spreadsheet Detective" autocomplete="nickname"></label>
+        <button class="btn big" data-action="join" ${A.busy ? 'disabled' : ''}>Take the case</button>
+      </form>
+    </section>
+  </main>
+  ${foot()}`;
+}
+
+function pageConfig() {
+  return `${masthead()}<main class="sheet narrow">
+    <h1 class="sheet-title">Connection</h1>
+    <p class="lede">Your Supabase project URL and public (anon or publishable) key. These are saved on this device only.</p>
+    <label class="field"><span class="label">Project URL</span><input id="configUrl" value="${esc(A.config.url)}" placeholder="https://your-project.supabase.co"></label>
+    <label class="field"><span class="label">Public key</span><textarea id="configKey" rows="3" placeholder="sb_publishable_…"></textarea></label>
+    <p class="fine">Never paste the service_role key here.</p>
+    <div class="row"><button class="btn" data-action="saveConfig">Save</button><button class="btn ghost" data-action="home">Cancel</button></div>
+  </main>${foot()}`;
+}
+
+/* ---------- room ---------- */
+function roomTop(s) {
+  const chips = s.stage === 'lobby' ? '' :
+    `<span class="chip mono">PIN ${esc(s.code)}</span><span class="chip">${s.players_count} ${s.players_count === 1 ? 'player' : 'players'}</span>`;
+  return masthead(chips + (s.demo ? '<span class="chip amber">Demo</span>' : ''));
+}
+
+function hostBar(s) {
+  if (!(s.host && s.mode === 'live')) return '';
+  const last = s.round_idx + 1 >= s.total_rounds;
+  const label = { lobby: 'Start the day', question: 'Close voting', votes: 'Reveal', reveal: 'Rankings', leaderboard: last ? 'Final review' : 'Next case' }[s.stage];
+  if (!label) return '';
+  const steps = [['question', 'Vote'], ['votes', 'Room'], ['reveal', 'Reveal'], ['leaderboard', 'Rankings']];
+  const status = s.stage === 'question' ? `<span class="hb-count"><b>${s.votes_count}</b> of ${s.players_count} locked in</span>` : '';
+  return `<div class="hostbar"><div class="hb-steps">${s.stage === 'lobby' ? '<span class="on">Lobby</span>' : steps.map(([k, v]) => `<span class="${s.stage === k ? 'on' : ''}">${v}</span>`).join('')}</div>${status}<button class="btn" data-action="advance" ${A.busy ? 'disabled' : ''}>${label}</button></div>`;
+}
+
+function lobbyStage(s) {
+  const url = location.origin + location.pathname;
+  const names = (s.leaderboard || []).map(p => `<li>${esc(p.name)}</li>`).join('');
+  if (s.mode === 'self' && s.host) {
+    return `<main class="lobby"><section class="lobby-pin"><p class="label">Game PIN</p><p class="bigpin">${esc(s.code)}</p>${location.protocol.startsWith('http') ? `<p class="lobby-url">${esc(url.replace(/^https?:\/\//, ''))}</p>` : ''}
+      <div class="row center"><button class="btn ghost small" data-action="copyInvite">Copy invite link</button></div></section>
+      <section class="lobby-room"><h2 class="sheet-title">Self-paced room</h2><p class="lede">Players start as soon as they join and move through ${s.total_rounds} cases at their own speed. The board below fills in as they go.</p>${leaderboard(s)}</section></main>`;
+  }
+  if (!s.host) {
+    return `<main class="waitcard"><p class="issue">You’re on the case</p><h1 class="sheet-title">${esc(A.room?.name || 'Detective')}, sit tight.</h1><p class="lede">The host will start the day shortly. Keep this screen open.</p><div class="dots"><i></i><i></i><i></i></div></main>`;
+  }
+  return `<main class="lobby">
+    <section class="lobby-pin"><p class="label">${location.protocol.startsWith('http') ? `Join at ${esc(url.replace(/^https?:\/\//, '').replace(/index\.html$/, ''))}` : 'Game PIN'}</p><p class="bigpin">${esc(s.code)}</p>
+      <div class="row center"><button class="btn ghost small" data-action="copyPin">Copy PIN</button><button class="btn ghost small" data-action="copyInvite">Copy invite link</button></div></section>
+    <section class="lobby-room"><p class="label">In the room · ${s.players_count}</p><ul class="names">${names || '<li class="empty">Waiting for the first detective…</li>'}</ul>
+      <p class="lede">${s.total_rounds} cases, played in order from morning to the 4:59 PM final boss.</p></section>
+  </main>`;
+}
+
+function questionStage(s, q, controller) {
+  const canVote = !s.submitted && (A.live ? !!A.playerToken : true);
+  const ready = A.draftSay !== null && A.draftThink !== null;
+  if (controller) {
+    if (!canVote) return lockedCard(s);
+    return `<main class="pad">${scenePanel(s, q, 'compact')}<p class="narration">${tone(q.story)}</p>
+      ${balloon('say', choiceList(q, 'say', true))}${balloon('think', choiceList(q, 'think', true))}
+      <div class="lockbar"><button class="btn big" data-action="submit" ${ready ? '' : 'disabled'}>${ready ? 'Lock it in' : 'Pick one of each'}</button></div></main>`;
+  }
+  return `<main class="stage">${scenePanel(s, q)}${dayline(q, s)}
+    <div class="balloons">${balloon('say', choiceList(q, 'say', canVote))}${balloon('think', choiceList(q, 'think', canVote))}</div>
+    ${canVote ? `<div class="row end"><button class="btn" data-action="submit" ${ready ? '' : 'disabled'}>${ready ? 'Lock in my answers' : 'Pick one of each to lock in'}</button></div>`
+      : s.submitted ? '<p class="fine right">Your answers are locked.</p>' : ''}</main>`;
+}
+
+function lockedCard(s) {
+  const m = s.my_answers;
+  const q = s.question;
+  const letter = (layer, src) => q ? LETTERS[optionOrder(q, layer).indexOf(src)] : '';
+  return `<main class="waitcard"><span class="stamp">Locked</span><h1 class="sheet-title">Eyes on the big screen.</h1>
+    ${m ? `<p class="lede">You said <b>${letter('say', m.say)}</b> and thought <b>${letter('think', m.think)}</b>.</p>` : '<p class="lede">The room is voting.</p>'}</main>`;
+}
+
+function votesStage(s, q, controller) {
+  if (controller) return `<main class="waitcard"><p class="issue">Voting closed</p><h1 class="sheet-title">The room has spoken.</h1><p class="lede">Watch the big screen for SB’s answer.</p></main>`;
+  return `<main class="stage">${scenePanel(s, q, 'compact')}
+    <div class="balloons">${balloon('say', barList(q, 'say', s.distribution, null, s.my_answers?.say))}${balloon('think', barList(q, 'think', s.distribution, null, s.my_answers?.think))}</div>
+    <p class="fine center">That’s how the room voted. Has the room actually met SB?</p></main>`;
+}
+
+function verdictPanel(q, r) {
+  return `<section class="verdict-panel theme-${themeOf(q.id)}"><img src="${revealArtOf(q.id)}" alt="">
+    <div class="verdict-copy"><span class="stamp">Case closed</span><p class="roast">${tone(r.roast)}</p></div></section>`;
+}
+
+function revealStage(s, q, controller) {
+  const r = s.reveal; const sc = myRoundScore(s);
+  const quotes = `<div class="balloons">
+    ${balloon('say', `<p class="quote">${tone(r.real_say)}</p>`, 'reveal')}
+    ${balloon('think', `<p class="quote">${tone(r.real_think)}</p>`, 'reveal')}</div>`;
+  const cut = r.twist ? `<details class="cut"><summary>Director’s cut</summary><p>${tone(r.twist)}</p></details>` : '';
+  const mine = sc ? `<div class="score-strip"><span class="plus">+${sc.total}</span><span>Said: <b>${pointWord(sc.sp)}</b></span><span>Thought: <b>${pointWord(sc.tp)}</b></span>${s.mode === 'live' && sc.total ? '<span class="fine">plus any speed bonus</span>' : ''}</div>` : '';
+  const next = s.mode === 'self' && A.playerToken ? `<div class="lockbar"><button class="btn big" data-action="selfNext">${s.round_idx + 1 >= s.total_rounds ? 'See my review' : 'Next case'}</button></div>` : '';
+  if (controller) return `<main class="pad">${mine || ''}${verdictPanel(q, r)}${quotes}${cut}</main>`;
+  return `<main class="stage">${verdictPanel(q, r)}${mine}${quotes}
+    <div class="balloons small">${balloon('say', barList(q, 'say', s.distribution, r, s.my_answers?.say))}${balloon('think', barList(q, 'think', s.distribution, r, s.my_answers?.think))}</div>
+    ${cut}${next}</main>`;
+}
+
+function leaderboard(s, limit = 50, moves = true) {
+  const rows = (s.leaderboard || []).slice(0, limit);
+  const me = A.live ? A.room?.player_id : 'demo-me';
+  if (!rows.length) return '<p class="fine">No one has joined yet.</p>';
+  return `<ol class="board">${rows.map((p, i) => {
+    const prev = moves ? A.lastRanks[p.id] : undefined; const move = prev === undefined ? 0 : prev - i;
+    return `<li class="lb-row ${p.id === me ? 'me' : ''} ${i === 0 ? 'top' : ''}" data-id="${esc(p.id)}"><span class="rank">${i + 1}</span><span class="who">${esc(p.name)}${p.id === me ? ' <small>you</small>' : ''}</span>${move > 0 ? `<span class="move up">▲${move}</span>` : move < 0 ? `<span class="move down">▼${-move}</span>` : '<span class="move"></span>'}<span class="pts">${Number(p.score || 0).toLocaleString()}</span></li>`;
+  }).join('')}</ol>`;
+}
+
+function boardStage(s, q, controller) {
+  const nextQ = s.round_idx + 1 < s.total_rounds;
+  if (controller) {
+    const rows = s.leaderboard || []; const i = rows.findIndex(p => p.id === A.room?.player_id);
+    return `<main class="waitcard"><p class="issue">After case ${s.round_idx + 1}</p>${i >= 0 ? `<p class="bigrank">#${i + 1}</p><p class="lede">${Number(rows[i].score).toLocaleString()} points · ${rows.length} players</p>` : ''}${leaderboard(s, 5)}</main>`;
+  }
+  return `<main class="stage board-stage"><header class="board-head"><p class="issue">${nextQ ? `After case ${s.round_idx + 1} of ${s.total_rounds}` : 'Before the final review'}</p><h1 class="sheet-title">Who actually knows SB?</h1></header>${leaderboard(s, 12)}</main>`;
+}
+
+const TITLES = {
+  first: 'Chief Circus Officer',
+  ai: 'Director of Unnecessary AI Workshops', meeting: 'VP of Meeting Referendums', approval: 'Senior Approval Approval Specialist',
+  low: 'VP of Premature Escalations', mid: 'Director of Meetings That Could Be Emails', high: 'Keeper of the Missing Standard Work', top: 'Executive Vice President of Common Sense'
+};
+function titleFor(score, rank, review = []) {
+  if (rank === 1) return TITLES.first;
+  const misses = review.filter(x => x.say_points + x.think_points < 500).map(x => x.scenario_id);
+  if (misses.includes('ai')) return TITLES.ai;
+  if (misses.includes('meeting')) return TITLES.meeting;
+  if (misses.includes('approval')) return TITLES.approval;
+  if (score < 2700) return TITLES.low; if (score < 4800) return TITLES.mid; if (score < 7200) return TITLES.high; return TITLES.top;
+}
+function myFinal(s) {
+  const rows = s.leaderboard || []; const id = A.live ? A.room?.player_id : 'demo-me';
+  const me = rows.find(x => x.id === id); const rank = me ? rows.indexOf(me) + 1 : 0;
+  return { me, rank, score: me?.score || 0, total: rows.length, title: titleFor(me?.score || 0, rank, s.review || []) };
+}
+
+function finishedStage(s) {
+  const f = myFinal(s);
+  const verdict = f.rank === 1 ? 'Exceptional instincts. Unfortunately, you now own everyone else’s problems.'
+    : f.score < 3000 ? 'Strong enthusiasm. Recommended next step: a meeting about why every meeting was necessary.'
+    : 'Capable of surviving a cross-functional initiative with only minor emotional damage.';
+  const misses = (s.review || []).filter(x => x.say_points + x.think_points < 750).slice(0, 3);
+  const review = f.me ? `<section class="review-card">
+      <p class="issue">Performance review · Confidential-ish</p>
+      <p class="review-title">${esc(f.title)}</p>
+      <p class="review-score">${Number(f.score).toLocaleString()}<small>points</small></p>
+      <p class="review-rank">${f.rank ? `#${f.rank} of ${f.total}` : ''}</p>
+      <p class="lede">${esc(verdict)}</p>
+      ${misses.length ? `<div class="growth"><p class="label">Development opportunities</p>${misses.map(x => `<p>${esc(x.title)}</p>`).join('')}</div>` : ''}
+      <div class="row center"><button class="btn" data-action="shareCard">Share my review</button><button class="btn ghost" data-action="copyResult">Copy as text</button></div>
+    </section>` : `<section class="review-card"><p class="issue">End of day</p><p class="review-title">The circus is closed.</p></section>`;
+  return `<main class="stage finale"><section class="verdict-panel theme-final"><img src="art-victory.webp" alt=""><div class="verdict-copy"><span class="stamp">End of day</span><p class="roast">${f.rank === 1 ? 'Congratulations. You now own the tent.' : 'The day is over. The tickets are not.'}</p></div></section>
+    <div class="finale-grid">${review}<section><h2 class="label">Final rankings</h2>${leaderboard(s, 20, false)}</section></div>
+    <div class="row center"><button class="btn ghost" data-action="home">Back to the lobby</button></div></main>`;
+}
+
+function pageRoom() {
+  const s = A.state;
+  if (!s) return `${masthead()}<main class="waitcard"><h1 class="sheet-title">Opening the case file…</h1><div class="dots"><i></i><i></i><i></i></div></main>`;
+  const controller = A.live && s.mode === 'live' && !s.host;
+  let body;
+  if (s.stage === 'lobby') body = lobbyStage(s);
+  else if (s.stage === 'finished') body = finishedStage(s);
+  else if (s.mode === 'self' && s.host && !s.question) body = lobbyStage({ ...s, stage: 'lobby' });
+  else {
+    const q = s.question;
+    if (!q) body = `<main class="waitcard"><h1 class="sheet-title">Waiting for the next case…</h1></main>`;
+    else if (s.stage === 'question') body = questionStage(s, q, controller);
+    else if (s.stage === 'votes') body = votesStage(s, q, controller);
+    else if (s.stage === 'reveal') body = revealStage(s, q, controller);
+    else if (s.stage === 'leaderboard') body = boardStage(s, q, controller);
+    else body = '';
+  }
+  return `${roomTop(s)}<div class="room ${controller ? 'is-controller' : 'is-stage'} stage-${s.stage}">${body}</div>${hostBar(s)}`;
+}
+
+/* ---------- render ---------- */
+function snapshotInputs() {
+  const keep = {};
+  for (const id of ['joinCode', 'joinName', 'hostName', 'configUrl', 'configKey']) { const el = document.getElementById(id); if (el) keep[id] = el.value; }
+  return { keep, focus: document.activeElement?.id };
+}
+function restoreInputs({ keep, focus }) {
+  for (const [id, v] of Object.entries(keep)) { const el = document.getElementById(id); if (el && v) el.value = v; }
+  if (focus) document.getElementById(focus)?.focus();
+}
+function render() {
+  try {
+    const snap = snapshotInputs();
+    const s = A.state;
+    const key = A.view === 'room' && s ? `${s.stage}:${s.round_idx}:${s.submitted}` : A.view;
+    const fresh = key !== A.lastKey;
+    // remember board positions for the reshuffle animation
+    const before = {};
+    appEl.querySelectorAll('.lb-row').forEach(el => { before[el.dataset.id] = el.getBoundingClientRect().top; });
+    let html;
+    if (A.view === 'home') html = IS_HOST_PAGE ? pageHostHome() : pagePlayerHome();
+    else if (A.view === 'config') html = pageConfig();
+    else html = pageRoom();
+    appEl.innerHTML = html;
+    appEl.classList.toggle('fresh', fresh);
+    document.body.classList.toggle('with-hostbar', !!appEl.querySelector('.hostbar'));
+    restoreInputs(snap);
+    if (fresh) { A.lastKey = key; if (fresh && A.view === 'room') window.scrollTo({ top: 0 }); }
+    // FLIP: rows slide from their old place
+    appEl.querySelectorAll('.lb-row').forEach(el => {
+      const old = before[el.dataset.id]; if (old === undefined) return;
+      const dy = old - el.getBoundingClientRect().top;
+      if (dy && el.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 650, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    });
+    if (s && s.stage === 'leaderboard') { /* store ranks after showing them */ }
+    if (s && s.stage === 'reveal') { A.lastRanks = Object.fromEntries((s.leaderboard || []).map((p, i) => [p.id, i])); }
+  } catch (e) {
+    console.error(e);
+    appEl.innerHTML = `<main class="waitcard"><h1 class="sheet-title">Something went sideways.</h1><p class="lede">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button></main>`;
+  }
+}
+
+/* ---------- live data ---------- */
+async function ensureClient() {
+  if (A.client) return A.client;
+  if (!linked()) throw Error('This game isn’t connected yet. Try the demo, or add the connection in About.');
+  const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+  A.client = createClient(A.config.url, A.config.anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  return A.client;
+}
+async function rpc(name, args) {
+  const c = await ensureClient();
+  const { data, error } = await c.rpc(name, args);
+  if (error) throw Error(error.message || 'The case bank didn’t answer.');
+  return data;
+}
+async function getState(force = false) {
+  if (!A.live) { A.state = makeDemoRoom(); if (force) render(); return; }
+  if (A.inFlight) return; A.inFlight = true;
+  try {
+    const next = await rpc('wwsd_get_state', { p_code: A.roomCode, p_token: A.playerToken, p_host_token: A.hostToken });
+    const changed = JSON.stringify(next) !== JSON.stringify(A.state);
+    if (A.state && A.state.round_idx !== next.round_idx) { A.draftSay = null; A.draftThink = null; }
+    A.state = next;
+    if (changed || force) render();
+  } catch (e) { fail(e.message); } finally { A.inFlight = false; }
+}
+function saveSession() {
+  if (!A.live) return;
+  try { localStorage.setItem(STORAGE, JSON.stringify({ code: A.roomCode, room_id: A.roomId, player_id: A.room?.player_id, name: A.room?.name, host: A.host, hostToken: A.hostToken, playerToken: A.playerToken })); } catch {}
+}
+function clearSession() { try { localStorage.removeItem(STORAGE); } catch {} }
+function endSync() {
+  if (A.channel && A.client) { A.client.removeChannel(A.channel); A.channel = null; }
+  if (A.poll) { clearInterval(A.poll); A.poll = null; }
+}
+function startSync() {
+  endSync(); if (!A.live || !A.client) return;
+  A.channel = A.client.channel('wwsd-events-' + A.roomId)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'wwsd_events', filter: `room_id=eq.${A.roomId}` }, () => getState())
+    .subscribe();
+  A.poll = setInterval(() => { if (!document.hidden) getState(); }, 4000);
+}
+async function enterLive(data, host, name) {
+  A.live = true; A.host = host; A.room = { ...data, name }; A.roomId = data.room_id; A.roomCode = data.code;
+  A.hostToken = data.host_token || null; A.playerToken = data.player_token || null;
+  A.view = 'room'; A.draftSay = null; A.draftThink = null; A.lastRanks = {};
+  saveSession(); await getState(true); startSync();
+}
+async function task(fn) {
+  if (A.busy) return; A.busy = true;
+  try { await fn(); } catch (e) { fail(e.message || String(e)); } finally { A.busy = false; render(); }
+}
+
+/* ---------- share card ---------- */
+async function shareCard() {
+  const s = A.state; const f = myFinal(s);
+  const W = 1080, H = 1350, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  try { await document.fonts.load('900 120px "Big Shoulders"'); await document.fonts.load('500 40px "Plex"'); } catch {}
+  x.fillStyle = '#0e0d0c'; x.fillRect(0, 0, W, H);
+  try {
+    const img = new Image(); img.src = 'art-victory.webp'; await img.decode();
+    const sc = Math.max(W / img.width, 760 / img.height); const iw = img.width * sc, ih = img.height * sc;
+    x.drawImage(img, (W - iw) / 2, 0, iw, ih);
+  } catch {}
+  const g = x.createLinearGradient(0, 380, 0, 820); g.addColorStop(0, 'rgba(14,13,12,0)'); g.addColorStop(1, '#0e0d0c');
+  x.fillStyle = g; x.fillRect(0, 380, W, 440);
+  x.strokeStyle = '#f1e8d4'; x.lineWidth = 6; x.strokeRect(36, 36, W - 72, H - 72);
+  x.fillStyle = '#f0a73a'; x.font = '900 64px "Big Shoulders", Impact, sans-serif'; x.textAlign = 'left';
+  x.fillText('WHAT WOULD SB DO?', 84, 860);
+  x.fillStyle = '#f1e8d4'; x.font = '800 54px "Big Shoulders", Impact, sans-serif';
+  wrap(x, f.title.toUpperCase(), 84, 940, W - 168, 60);
+  x.fillStyle = '#f0a73a'; x.font = '900 190px "Big Shoulders", Impact, sans-serif';
+  x.fillText(Number(f.score).toLocaleString(), 80, 1180);
+  x.fillStyle = '#f1e8d4'; x.font = '500 40px "Plex", sans-serif';
+  x.fillText(f.rank ? `points · #${f.rank} of ${f.total}` : 'points', 88, 1240);
+  const blob = await new Promise(r => { try { c.toBlob(r, 'image/png'); } catch { r(null); } });
+  if (!blob) { await copyResult(); return; }
+  const file = new File([blob], 'wwsd-review.png', { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: 'What Would SB Do?' }); return; } catch {} }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'wwsd-review.png'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function wrap(ctx, text, x, y, max, lh) {
+  const words = text.split(' '); let line = '';
+  for (const w of words) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > max && line) { ctx.fillText(line, x, y); line = w; y += lh; } else line = t; }
+  ctx.fillText(line, x, y);
+}
+async function copyResult() {
+  const f = myFinal(A.state);
+  const text = `What Would SB Do?\n${f.me?.name || 'Player'}: ${Number(f.score).toLocaleString()} points${f.rank ? ` (#${f.rank} of ${f.total})` : ''}\nTitle: ${f.title}\nNot my circus. Somehow my leaderboard.`;
+  await navigator.clipboard.writeText(text); toast('Copied');
+}
+
+/* ---------- actions ---------- */
+async function onAction(btn) {
+  const a = btn.dataset.action;
+  switch (a) {
+    case 'home': {
+      if (A.view === 'room' && A.live && !confirmLeave()) return;
+      endSync(); if (A.view === 'room' && A.live) clearSession();
+      A.view = 'home'; A.live = false; A.state = null; render(); return;
+    }
+    case 'about': document.getElementById('about').showModal(); return;
+    case 'config': document.getElementById('about').close(); A.view = 'config'; render(); return;
+    case 'tone': A.tone = A.tone === 'safe' ? 'unfiltered' : 'safe'; saveSettings({ language: A.tone }); render(); return;
+    case 'mode': A.hostName = document.getElementById('hostName')?.value || A.hostName; A.createMode = btn.dataset.value; render(); return;
+    case 'rounds': {
+      const max = A.catalogCount ?? 10;
+      A.hostName = document.getElementById('hostName')?.value || A.hostName;
+      A.createRounds = Math.max(2, Math.min(max, Math.min(A.createRounds, max) + Number(btn.dataset.value))); render(); return;
+    }
+    case 'saveConfig': {
+      const url = document.getElementById('configUrl').value.trim().replace(/\/$/, '');
+      const anonKey = document.getElementById('configKey').value.trim() || A.config.anonKey;
+      if (!/^https:\/\/.+\.supabase\.co$/.test(url) || !anonKey) { fail('Enter a Supabase project URL and public key.'); return; }
+      A.config = { url, anonKey }; A.client = null; saveSettings(A.config); A.view = 'home'; render(); loadCatalog(); return;
+    }
+    case 'demo':
+      endSync(); Object.assign(A, { live: false, host: true, room: null, roomCode: '482619', demoStage: 'lobby', demoRound: 0, demoVotes: {}, draftSay: null, draftThink: null, view: 'room', lastRanks: {} });
+      A.state = makeDemoRoom(); render(); return;
+    case 'create':
+      await task(async () => {
+        const name = document.getElementById('hostName')?.value.trim() || 'Host';
+        const max = A.catalogCount ?? 10; const rounds = Math.min(A.createRounds, max);
+        A.hostName = name;
+        const r = await rpc('wwsd_create_room_v2', { p_mode: A.createMode, p_rounds: rounds });
+        const p = await rpc('wwsd_join_room', { p_code: r.code, p_name: name });
+        await enterLive({ ...r, ...p }, true, name);
+      }); return;
+    case 'join': {
+      const code = document.getElementById('joinCode')?.value.trim();
+      const name = document.getElementById('joinName')?.value.trim();
+      if (!/^\d{6}$/.test(code || '')) { fail('The PIN is six digits.'); return; }
+      if (!name) { fail('Add a name so the board knows who you are.'); return; }
+      await task(async () => { const r = await rpc('wwsd_join_room', { p_code: code, p_name: name }); await enterLive(r, false, name); }); return;
+    }
+    case 'option': { const i = Number(btn.dataset.value); if (btn.dataset.layer === 'say') A.draftSay = i; else A.draftThink = i; render(); return; }
+    case 'submit':
+      await task(async () => {
+        if (A.draftSay === null || A.draftThink === null) throw Error('Pick one answer in each bubble.');
+        if (A.live) { await rpc('wwsd_submit', { p_code: A.roomCode, p_token: A.playerToken, p_say: A.draftSay, p_think: A.draftThink }); await getState(true); }
+        else { A.demoVotes[A.demoRound] = { say: A.draftSay, think: A.draftThink }; A.state = makeDemoRoom(); }
+      }); return;
+    case 'advance':
+      await task(async () => { if (A.live) { await rpc('wwsd_host_advance', { p_code: A.roomCode, p_host_token: A.hostToken }); await getState(true); } else demoAdvance(); }); return;
+    case 'selfNext':
+      await task(async () => { await rpc('wwsd_self_advance', { p_code: A.roomCode, p_token: A.playerToken }); A.draftSay = null; A.draftThink = null; await getState(true); }); return;
+    case 'copyPin': await navigator.clipboard.writeText(A.state.code); toast('PIN copied'); return;
+    case 'copyInvite': await navigator.clipboard.writeText(location.origin + location.pathname + '?room=' + encodeURIComponent(A.state.code)); toast('Invite link copied'); return;
+    case 'copyResult': await copyResult(); return;
+    case 'shareCard': await shareCard(); return;
+  }
+}
+function confirmLeave() { return A.state?.stage === 'finished' || window.confirm('Leave this game? You can rejoin with the same PIN, but under a new name.'); }
+
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  if (btn.tagName === 'A') e.preventDefault();
+  onAction(btn).catch(err => fail(err.message));
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches('#joinCode,#joinName')) { e.preventDefault(); onAction({ dataset: { action: 'join' } }); }
+  if (e.key === 'Enter' && e.target.matches('#hostName')) { e.preventDefault(); if (A.catalogCount !== null) onAction({ dataset: { action: 'create' } }); }
+});
+document.addEventListener('input', e => { if (e.target.id === 'joinCode') e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); });
+
+async function loadCatalog() {
+  if (!IS_HOST_PAGE || !linked()) return;
+  try {
+    const n = Number(await rpc('wwsd_catalog_count', {}));
+    if (Number.isInteger(n) && n >= 2) { A.catalogCount = n; A.catalogError = false; A.createRounds = Math.min(A.createRounds, n); }
+  } catch { A.catalogCount = null; A.catalogError = true; }
+  if (A.view === 'home') render();
+}
+
+async function boot() {
+  render();
+  let saved; try { saved = JSON.parse(localStorage.getItem(STORAGE) || 'null'); } catch {}
+  if (saved?.code && linked() && !params.get('room')) {
+    try {
+      await ensureClient();
+      Object.assign(A, { live: true, host: !!saved.host, room: { player_id: saved.player_id, name: saved.name }, roomCode: saved.code, roomId: saved.room_id, hostToken: saved.hostToken, playerToken: saved.playerToken, view: 'room' });
+      await getState(true);
+      if (!A.state) throw Error('gone');
+      startSync();
+    } catch { A.view = 'home'; A.live = false; A.state = null; clearSession(); render(); }
+  }
+}
+boot(); loadCatalog();
