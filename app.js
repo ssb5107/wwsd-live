@@ -121,6 +121,15 @@ function optionOrder(q, layer) {
   return order;
 }
 
+/* ---------- delight: primary CTA with a win label and a looping icon ---------- */
+const ICONS = {
+  lens: '<svg class="cta-icon icon-lens" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><g class="lens"><circle cx="10" cy="10" r="6"/><path d="M14.5 14.5 20 20"/></g></svg>',
+  lock: '<svg class="cta-icon icon-lock" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="shackle" d="M8 11V8a4 4 0 0 1 8 0v3"/><rect x="5" y="11" width="14" height="10"/><path d="M12 15v2"/></svg>'
+};
+function cta(action, label, win, icon, disabled = false) {
+  return `<button class="btn big cta" data-action="${action}" aria-label="${esc(label)}" ${disabled ? 'disabled' : ''}><span class="cta-labels"><span class="l-rest">${esc(label)}</span><span class="l-win" aria-hidden="true">${esc(win)}</span></span>${ICONS[icon]}</button>`;
+}
+
 /* ---------- shared pieces ---------- */
 function masthead(right = '') {
   return `<header class="mast">
@@ -128,7 +137,7 @@ function masthead(right = '') {
       <span class="wordmark">WWSD</span><span class="brand-sub">What Would SB Do?</span>
     </a>
     <div class="mast-right">${right}
-      <button class="tone" data-action="tone" aria-pressed="${A.tone === 'unfiltered'}" title="Language">${A.tone === 'safe' ? 'Office-safe' : 'Unfiltered'}</button>
+      <button class="tone" data-action="tone" aria-pressed="${A.tone === 'unfiltered'}" aria-label="Language: ${A.tone === 'safe' ? 'office-safe' : 'unfiltered'}. Switch">${A.tone === 'safe' ? 'Office-safe' : 'Unfiltered'}</button>
     </div>
   </header>`;
 }
@@ -142,7 +151,7 @@ function dayline(q, s) {
   const start = 8 * 60, end = 17 * 60;
   const pct = Math.max(0, Math.min(100, (m - start) / (end - start) * 100));
   const ticks = [8, 10, 12, 14, 16].map(h => `<span style="left:${(h * 60 - start) / (end - start) * 100}%">${h > 12 ? h - 12 : h}${h >= 12 ? 'p' : 'a'}</span>`).join('');
-  return `<div class="dayline" aria-label="Time of day ${esc(splitTime(q.time).time)}"><div class="dayline-track"><i style="width:${pct}%"></i><b style="left:${pct}%"></b></div><div class="dayline-ticks">${ticks}<span style="left:100%">5p</span></div></div>`;
+  return `<div class="dayline" aria-label="Time of day ${esc(splitTime(q.time).time)}"><div class="dayline-track"><i style="--p:${(pct / 100).toFixed(3)}"></i><b style="left:${pct}%"></b></div><div class="dayline-ticks">${ticks}<span style="left:100%">5p</span></div></div>`;
 }
 
 function caseHeader(s, q) {
@@ -155,7 +164,7 @@ function scenePanel(s, q, size = 'full') {
   const theme = themeOf(q.id);
   const opp = OPPONENT[theme];
   return `<section class="scene scene-${size} theme-${theme}">
-    <figure class="panel-art"><img src="${artOf(q.id, size === 'full' ? '' : '-sm')}" alt="" ${size === 'full' ? '' : 'loading="lazy"'}>
+    <figure class="panel-art"><img src="${artOf(q.id, size === 'full' ? '' : '-sm')}" alt="" width="${size === 'full' ? 1600 : 800}" height="${size === 'full' ? 900 : 450}">
       <span class="sfx">${tone(q.art)}</span>
       ${opp ? `<span class="opponent">vs. ${esc(opp)}</span>` : ''}
     </figure>
@@ -179,9 +188,10 @@ function balloon(layer, inner, extra = '') {
 
 function choiceList(q, layer, canVote) {
   const sel = layer === 'say' ? A.draftSay : A.draftThink;
-  return `<div class="choices" role="group" aria-label="${layer === 'say' ? 'What SB says' : 'What SB thinks'}">${optionOrder(q, layer).map((src, i) =>
-    `<button class="choice ${sel === src ? 'on' : ''}" ${canVote ? `data-action="option" data-layer="${layer}" data-value="${src}"` : 'disabled'} aria-pressed="${sel === src}">
-      <span class="key">${LETTERS[i]}</span><span class="txt">${tone(q[layer][src].text)}</span></button>`).join('')}</div>`;
+  return `<div class="choices" role="radiogroup" aria-label="${layer === 'say' ? 'What SB says' : 'What SB thinks'}">${optionOrder(q, layer).map((src, i) =>
+    `<label class="choice ${sel === src ? 'on' : ''} ${canVote ? '' : 'is-disabled'}" for="opt-${layer}-${src}">
+      <input class="sr-only" type="radio" id="opt-${layer}-${src}" name="${layer}" value="${src}" data-option="${layer}" ${sel === src ? 'checked' : ''} ${canVote ? '' : 'disabled'}>
+      <span class="key" aria-hidden="true">${LETTERS[i]}</span><span class="txt">${tone(q[layer][src].text)}</span></label>`).join('')}</div>`;
 }
 
 function barList(q, layer, dist, reveal, mine) {
@@ -194,8 +204,8 @@ function barList(q, layer, dist, reveal, mine) {
     const pct = Math.round(n / total * 100);
     return `<div class="bar ${cls} ${mine === src ? 'mine' : ''}">
       <div class="bar-row"><span class="key">${LETTERS[i]}</span><span class="txt">${tone(q[layer][src].text)}</span><span class="pct">${pct}%</span></div>
-      <div class="bar-track"><i style="--w:${pct}%"></i></div>
-      ${pts === 500 ? '<span class="verdict">Exact</span>' : pts === 250 ? '<span class="verdict">Close</span>' : ''}${mine === src ? '<span class="you-tag">Your pick</span>' : ''}
+      <div class="bar-track"><i style="--s:${(pct / 100).toFixed(3)}"></i></div>
+      ${pts === 500 || pts === 250 || mine === src ? `<div class="tags">${pts === 500 ? '<span class="verdict">Exact</span>' : pts === 250 ? '<span class="verdict">Close</span>' : ''}${mine === src ? '<span class="you-tag">Your pick</span>' : ''}</div>` : ''}
     </div>`;
   }).join('')}</div>`;
 }
@@ -214,33 +224,33 @@ function pageHostHome() {
   const max = A.catalogCount ?? 10;
   const rounds = Math.min(A.createRounds, max);
   const villains = [['contract-baron', 'The Contract Baron'], ['data-phantom', 'The Data Phantom'], ['deadline-wraith', 'The Deadline Wraith'], ['riddle-clerk', 'The Riddle Clerk'], ['grin-auditor', 'The Grin Auditor']];
-  const status = !linked() ? 'Not connected. The demo still works.' : A.catalogError ? 'Can’t reach the case bank right now.' : A.catalogCount === null ? 'Opening the case bank…' : `${A.catalogCount} cases on file`;
+  const status = !linked() ? 'Not connected. The demo still works.' : A.catalogError ? 'Can’t reach the case bank. Check your connection and reload, or play the demo.' : A.catalogCount === null ? 'Opening the case bank…' : `${A.catalogCount} cases on file`;
   return `${masthead()}
   <main class="cover">
-    <section class="cover-art" aria-hidden="true"><div class="burst"></div><img src="art-sb-hero.webp" alt=""></section>
+    <section class="cover-art" aria-hidden="true"><div class="burst"></div><img src="art-sb-hero.webp" alt="" width="1000" height="1234"></section>
     <section class="cover-copy">
       <p class="issue">No. 01 <span>Bureaucracy Noir</span></p>
       <h1 class="cover-title">What<br>Would<br><em>SB</em> Do?</h1>
       <p class="cover-dek">One workday. A stack of cases. Guess what he says, and what he’s really thinking.</p>
       <form class="desk" data-form="create" onsubmit="return false">
-        <div class="seg" role="radiogroup" aria-label="Pace">
-          <button type="button" role="radio" aria-checked="${A.createMode === 'live'}" class="${A.createMode === 'live' ? 'on' : ''}" data-action="mode" data-value="live"><b>Live</b><small>You run the reveals on the big screen</small></button>
-          <button type="button" role="radio" aria-checked="${A.createMode === 'self'}" class="${A.createMode === 'self' ? 'on' : ''}" data-action="mode" data-value="self"><b>Self-paced</b><small>Everyone plays on their own time</small></button>
-        </div>
+        <fieldset class="seg"><legend class="sr-only">Pace</legend>
+          <label class="${A.createMode === 'live' ? 'on' : ''}" for="mode-live"><input class="sr-only" type="radio" id="mode-live" name="mode" value="live" data-mode ${A.createMode === 'live' ? 'checked' : ''}><b>Live</b><small>You run the reveals on the big screen</small></label>
+          <label class="${A.createMode === 'self' ? 'on' : ''}" for="mode-self"><input class="sr-only" type="radio" id="mode-self" name="mode" value="self" data-mode ${A.createMode === 'self' ? 'checked' : ''}><b>Self-paced</b><small>Everyone plays on their own time</small></label>
+        </fieldset>
         <div class="desk-row">
-          <div class="field"><span class="label">Cases</span>
-            <div class="stepper"><button type="button" data-action="rounds" data-value="-1" aria-label="Fewer cases">−</button><output id="roundOut">${rounds}</output><button type="button" data-action="rounds" data-value="1" aria-label="More cases">+</button></div>
+          <div class="field"><span class="label" id="casesLabel">Cases</span>
+            <div class="stepper" role="group" aria-labelledby="casesLabel"><button type="button" data-action="rounds" data-value="-1" aria-label="Fewer cases" ${rounds <= 2 ? 'disabled' : ''}>−</button><output id="roundOut" aria-live="polite">${rounds}</output><button type="button" data-action="rounds" data-value="1" aria-label="More cases" ${rounds >= max ? 'disabled' : ''}>+</button></div>
           </div>
-          <label class="field grow"><span class="label">Your name (you play too)</span><input id="hostName" maxlength="24" placeholder="Host" value="${esc(A.hostName)}" autocomplete="nickname"></label>
+          <div class="field grow"><label class="label" for="hostName">Your name (you play too)</label><input id="hostName" maxlength="24" placeholder="Host" value="${esc(A.hostName)}" autocomplete="nickname"></div>
         </div>
-        <button class="btn big" data-action="create" ${A.catalogCount === null || A.busy ? 'disabled' : ''}>Open the case file</button>
+        ${cta('create', 'Open the case file', 'Let’s crack it', 'lens', A.catalogCount === null || A.busy)}
         <p class="desk-status">${esc(status)} <span class="sep">/</span> <button type="button" class="link" data-action="demo">Play the two-case demo</button></p>
       </form>
     </section>
   </main>
   <section class="issue-strip" aria-label="In this issue">
     <h2 class="strip-title">In this issue</h2>
-    <div class="strip">${villains.map(([f, n]) => `<figure><img src="art-${f}-sm.webp" alt="${esc(n)}" loading="lazy"><figcaption>${esc(n)}</figcaption></figure>`).join('')}</div>
+    <div class="strip">${villains.map(([f, n]) => `<figure><img src="art-${f}-sm.webp" alt="${esc(n)}" width="800" height="450" loading="lazy"><figcaption>${esc(n)}</figcaption></figure>`).join('')}</div>
   </section>
   ${foot()}`;
 }
@@ -249,14 +259,14 @@ function pageHostHome() {
 function pagePlayerHome() {
   return `${masthead()}
   <main class="entrance">
-    <section class="entrance-art" aria-hidden="true"><div class="burst"></div><img src="art-sb-hero.webp" alt=""></section>
+    <section class="entrance-art" aria-hidden="true"><div class="burst"></div><img src="art-sb-hero.webp" alt="" width="1000" height="1234"></section>
     <section class="entrance-card">
       <p class="issue">No. 01 <span>Bureaucracy Noir</span></p>
       <h1 class="cover-title small">What Would <em>SB</em> Do?</h1>
       <form class="join" onsubmit="return false">
-        <label class="field"><span class="label">Game PIN</span><input class="pin" id="joinCode" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off" value="${esc(params.get('room') || '')}"></label>
-        <label class="field"><span class="label">Your name</span><input id="joinName" maxlength="24" placeholder="The Spreadsheet Detective" autocomplete="nickname"></label>
-        <button class="btn big" data-action="join" ${A.busy ? 'disabled' : ''}>Take the case</button>
+        <div class="field"><label class="label" for="joinCode">Game PIN</label><input class="pin" id="joinCode" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" autocomplete="off" aria-describedby="joinCodeErr" value="${esc(params.get('room') || '')}"><p class="field-error" id="joinCodeErr" hidden></p></div>
+        <div class="field"><label class="label" for="joinName">Your name</label><input id="joinName" maxlength="24" placeholder="The Spreadsheet Detective" autocomplete="nickname" aria-describedby="joinNameErr"><p class="field-error" id="joinNameErr" hidden></p></div>
+        ${cta('join', 'Take the case', 'I’m on it', 'lens', A.busy)}
       </form>
     </section>
   </main>
@@ -267,10 +277,10 @@ function pageConfig() {
   return `${masthead()}<main class="sheet narrow">
     <h1 class="sheet-title">Connection</h1>
     <p class="lede">Your Supabase project URL and public (anon or publishable) key. These are saved on this device only.</p>
-    <label class="field"><span class="label">Project URL</span><input id="configUrl" value="${esc(A.config.url)}" placeholder="https://your-project.supabase.co"></label>
-    <label class="field"><span class="label">Public key</span><textarea id="configKey" rows="3" placeholder="sb_publishable_…"></textarea></label>
+    <div class="field"><label class="label" for="configUrl">Project URL</label><input id="configUrl" type="url" inputmode="url" autocomplete="off" value="${esc(A.config.url)}" placeholder="https://your-project.supabase.co"></div>
+    <div class="field"><label class="label" for="configKey">Public key</label><textarea id="configKey" rows="3" autocomplete="off" placeholder="sb_publishable_…"></textarea></div>
     <p class="fine">Never paste the service_role key here.</p>
-    <div class="row"><button class="btn" data-action="saveConfig">Save</button><button class="btn ghost" data-action="home">Cancel</button></div>
+    <div class="row"><button class="btn" data-action="saveConfig">Save connection</button><button class="btn ghost" data-action="home">Cancel</button></div>
   </main>${foot()}`;
 }
 
@@ -297,7 +307,7 @@ function lobbyStage(s) {
   if (s.mode === 'self' && s.host) {
     return `<main class="lobby"><section class="lobby-pin"><p class="label">Game PIN</p><p class="bigpin">${esc(s.code)}</p>${location.protocol.startsWith('http') ? `<p class="lobby-url">${esc(url.replace(/^https?:\/\//, ''))}</p>` : ''}
       <div class="row center"><button class="btn ghost small" data-action="copyInvite">Copy invite link</button></div></section>
-      <section class="lobby-room"><h2 class="sheet-title">Self-paced room</h2><p class="lede">Players start as soon as they join and move through ${s.total_rounds} cases at their own speed. The board below fills in as they go.</p>${leaderboard(s)}</section></main>`;
+      <section class="lobby-room"><h1 class="sheet-title">Self-paced room</h1><p class="lede">Players start as soon as they join and move through ${s.total_rounds} cases at their own speed. The board below fills in as they go.</p>${leaderboard(s)}</section></main>`;
   }
   if (!s.host) {
     return `<main class="waitcard"><p class="issue">You’re on the case</p><h1 class="sheet-title">${esc(A.room?.name || 'Detective')}, sit tight.</h1><p class="lede">The host will start the day shortly. Keep this screen open.</p><div class="dots"><i></i><i></i><i></i></div></main>`;
@@ -305,7 +315,7 @@ function lobbyStage(s) {
   return `<main class="lobby">
     <section class="lobby-pin"><p class="label">${location.protocol.startsWith('http') ? `Join at ${esc(url.replace(/^https?:\/\//, '').replace(/index\.html$/, ''))}` : 'Game PIN'}</p><p class="bigpin">${esc(s.code)}</p>
       <div class="row center"><button class="btn ghost small" data-action="copyPin">Copy PIN</button><button class="btn ghost small" data-action="copyInvite">Copy invite link</button></div></section>
-    <section class="lobby-room"><p class="label">In the room · ${s.players_count}</p><ul class="names">${names || '<li class="empty">Waiting for the first detective…</li>'}</ul>
+    <section class="lobby-room"><h1 class="sheet-title">In the room</h1><p class="label num">${s.players_count} ${s.players_count === 1 ? 'detective' : 'detectives'} so far</p><ul class="names">${names || '<li class="empty">No one yet. Put the PIN on the big screen.</li>'}</ul>
       <p class="lede">${s.total_rounds} cases, played in order from morning to the 4:59 PM final boss.</p></section>
   </main>`;
 }
@@ -317,11 +327,11 @@ function questionStage(s, q, controller) {
     if (!canVote) return lockedCard(s);
     return `<main class="pad">${scenePanel(s, q, 'compact')}<p class="narration">${tone(q.story)}</p>
       ${balloon('say', choiceList(q, 'say', true))}${balloon('think', choiceList(q, 'think', true))}
-      <div class="lockbar"><button class="btn big" data-action="submit" ${ready ? '' : 'disabled'}>${ready ? 'Lock it in' : 'Pick one of each'}</button></div></main>`;
+      <div class="lockbar">${ready ? cta('submit', 'Lock it in', 'Final answer', 'lock') : '<button class="btn big" disabled>Pick one of each</button>'}</div></main>`;
   }
   return `<main class="stage">${scenePanel(s, q)}${dayline(q, s)}
     <div class="balloons">${balloon('say', choiceList(q, 'say', canVote))}${balloon('think', choiceList(q, 'think', canVote))}</div>
-    ${canVote ? `<div class="row end"><button class="btn" data-action="submit" ${ready ? '' : 'disabled'}>${ready ? 'Lock in my answers' : 'Pick one of each to lock in'}</button></div>`
+    ${canVote ? `<div class="row end"><button class="btn ${s.host && s.mode === 'live' ? 'ghost' : ''}" data-action="submit" ${ready ? '' : 'disabled'}>${ready ? 'Lock in my answers' : 'Pick one of each to lock in'}</button></div>`
       : s.submitted ? '<p class="fine right">Your answers are locked.</p>' : ''}</main>`;
 }
 
@@ -341,31 +351,31 @@ function votesStage(s, q, controller) {
 }
 
 function verdictPanel(q, r) {
-  return `<section class="verdict-panel theme-${themeOf(q.id)}"><img src="${revealArtOf(q.id)}" alt="">
+  return `<section class="verdict-panel theme-${themeOf(q.id)}"><img src="${revealArtOf(q.id)}" alt="" width="1600" height="900">
     <div class="verdict-copy"><span class="stamp">Case closed</span><p class="roast">${tone(r.roast)}</p></div></section>`;
 }
 
 function revealStage(s, q, controller) {
   const r = s.reveal; const sc = myRoundScore(s);
+  const roomVote = layer => controller ? '' : `<div class="room-vote"><p class="label">How the room voted</p>${barList(q, layer, s.distribution, r, s.my_answers?.[layer])}</div>`;
   const quotes = `<div class="balloons">
-    ${balloon('say', `<p class="quote">${tone(r.real_say)}</p>`, 'reveal')}
-    ${balloon('think', `<p class="quote">${tone(r.real_think)}</p>`, 'reveal')}</div>`;
+    ${balloon('say', `<p class="quote">${tone(r.real_say)}</p>${roomVote('say')}`, 'reveal')}
+    ${balloon('think', `<p class="quote">${tone(r.real_think)}</p>${roomVote('think')}`, 'reveal')}</div>`;
   const cut = r.twist ? `<details class="cut"><summary>Director’s cut</summary><p>${tone(r.twist)}</p></details>` : '';
   const mine = sc ? `<div class="score-strip"><span class="plus">+${sc.total}</span><span>Said: <b>${pointWord(sc.sp)}</b></span><span>Thought: <b>${pointWord(sc.tp)}</b></span>${s.mode === 'live' && sc.total ? '<span class="fine">plus any speed bonus</span>' : ''}</div>` : '';
   const next = s.mode === 'self' && A.playerToken ? `<div class="lockbar"><button class="btn big" data-action="selfNext">${s.round_idx + 1 >= s.total_rounds ? 'See my review' : 'Next case'}</button></div>` : '';
-  if (controller) return `<main class="pad">${mine || ''}${verdictPanel(q, r)}${quotes}${cut}</main>`;
-  return `<main class="stage">${verdictPanel(q, r)}${mine}${quotes}
-    <div class="balloons small">${balloon('say', barList(q, 'say', s.distribution, r, s.my_answers?.say))}${balloon('think', barList(q, 'think', s.distribution, r, s.my_answers?.think))}</div>
-    ${cut}${next}</main>`;
+  const head = `<header class="reveal-head">${caseHeader(s, q)}<h1 class="case-title">${tone(q.title)}</h1></header>`;
+  if (controller) return `<main class="pad">${head}${mine || ''}${verdictPanel(q, r)}${quotes}${cut}</main>`;
+  return `<main class="stage">${head}${verdictPanel(q, r)}${mine}${quotes}${cut}${next}</main>`;
 }
 
 function leaderboard(s, limit = 50, moves = true) {
   const rows = (s.leaderboard || []).slice(0, limit);
   const me = A.live ? A.room?.player_id : 'demo-me';
-  if (!rows.length) return '<p class="fine">No one has joined yet.</p>';
+  if (!rows.length) return `<div class="board-empty"><p>No one has joined yet.</p><p class="fine">Share the PIN and names will appear here as people join.</p>${A.state?.host ? '<div class="row center"><button class="btn ghost small" data-action="copyInvite">Copy invite link</button></div>' : ''}</div>`;
   return `<ol class="board">${rows.map((p, i) => {
     const prev = moves ? A.lastRanks[p.id] : undefined; const move = prev === undefined ? 0 : prev - i;
-    return `<li class="lb-row ${p.id === me ? 'me' : ''} ${i === 0 ? 'top' : ''}" data-id="${esc(p.id)}"><span class="rank">${i + 1}</span><span class="who">${esc(p.name)}${p.id === me ? ' <small>you</small>' : ''}</span>${move > 0 ? `<span class="move up">▲${move}</span>` : move < 0 ? `<span class="move down">▼${-move}</span>` : '<span class="move"></span>'}<span class="pts">${Number(p.score || 0).toLocaleString()}</span></li>`;
+    return `<li class="lb-row ${p.id === me ? 'me' : ''} ${i === 0 ? 'top' : ''}" data-id="${esc(p.id)}"><span class="rank">${i + 1}</span><span class="who">${esc(p.name)}${p.id === me ? ' <small>you</small>' : ''}</span>${move > 0 ? `<span class="move up"><span aria-hidden="true">▲</span>${move}<span class="sr-only"> places up</span></span>` : move < 0 ? `<span class="move down"><span aria-hidden="true">▼</span>${-move}<span class="sr-only"> places down</span></span>` : '<span class="move"></span>'}<span class="pts">${Number(p.score || 0).toLocaleString()}</span></li>`;
   }).join('')}</ol>`;
 }
 
@@ -373,7 +383,7 @@ function boardStage(s, q, controller) {
   const nextQ = s.round_idx + 1 < s.total_rounds;
   if (controller) {
     const rows = s.leaderboard || []; const i = rows.findIndex(p => p.id === A.room?.player_id);
-    return `<main class="waitcard"><p class="issue">After case ${s.round_idx + 1}</p>${i >= 0 ? `<p class="bigrank">#${i + 1}</p><p class="lede">${Number(rows[i].score).toLocaleString()} points · ${rows.length} players</p>` : ''}${leaderboard(s, 5)}</main>`;
+    return `<main class="waitcard"><p class="issue">After case ${s.round_idx + 1}</p>${i >= 0 ? `<h1 class="bigrank"><span class="sr-only">You are </span>#${i + 1}</h1><p class="lede">${Number(rows[i].score).toLocaleString()} points · ${rows.length} players</p>` : '<h1 class="sheet-title">Rankings</h1>'}${leaderboard(s, 5)}</main>`;
   }
   return `<main class="stage board-stage"><header class="board-head"><p class="issue">${nextQ ? `After case ${s.round_idx + 1} of ${s.total_rounds}` : 'Before the final review'}</p><h1 class="sheet-title">Who actually knows SB?</h1></header>${leaderboard(s, 12)}</main>`;
 }
@@ -405,21 +415,21 @@ function finishedStage(s) {
   const misses = (s.review || []).filter(x => x.say_points + x.think_points < 750).slice(0, 3);
   const review = f.me ? `<section class="review-card">
       <p class="issue">Performance review · Confidential-ish</p>
-      <p class="review-title">${esc(f.title)}</p>
+      <h1 class="review-title">${esc(f.title)}</h1>
       <p class="review-score">${Number(f.score).toLocaleString()}<small>points</small></p>
       <p class="review-rank">${f.rank ? `#${f.rank} of ${f.total}` : ''}</p>
       <p class="lede">${esc(verdict)}</p>
       ${misses.length ? `<div class="growth"><p class="label">Development opportunities</p>${misses.map(x => `<p>${esc(x.title)}</p>`).join('')}</div>` : ''}
       <div class="row center"><button class="btn" data-action="shareCard">Share my review</button><button class="btn ghost" data-action="copyResult">Copy as text</button></div>
-    </section>` : `<section class="review-card"><p class="issue">End of day</p><p class="review-title">The circus is closed.</p></section>`;
-  return `<main class="stage finale"><section class="verdict-panel theme-final"><img src="art-victory.webp" alt=""><div class="verdict-copy"><span class="stamp">End of day</span><p class="roast">${f.rank === 1 ? 'Congratulations. You now own the tent.' : 'The day is over. The tickets are not.'}</p></div></section>
+    </section>` : `<section class="review-card"><p class="issue">End of day</p><h1 class="review-title">The circus is closed.</h1></section>`;
+  return `<main class="stage finale"><section class="verdict-panel theme-final"><img src="art-victory.webp" alt="" width="1600" height="900"><div class="verdict-copy"><span class="stamp">End of day</span><p class="roast">${f.rank === 1 ? 'Congratulations. You now own the tent.' : 'The day is over. The tickets are not.'}</p></div></section>
     <div class="finale-grid">${review}<section><h2 class="label">Final rankings</h2>${leaderboard(s, 20, false)}</section></div>
     <div class="row center"><button class="btn ghost" data-action="home">Back to the lobby</button></div></main>`;
 }
 
 function pageRoom() {
   const s = A.state;
-  if (!s) return `${masthead()}<main class="waitcard"><h1 class="sheet-title">Opening the case file…</h1><div class="dots"><i></i><i></i><i></i></div></main>`;
+  if (!s) return `${masthead()}<main class="skeleton" aria-busy="true"><h1 class="sr-only">Opening the case file</h1><div class="sk sk-scene"></div><div class="sk-row"><div class="sk sk-balloon"></div><div class="sk sk-balloon"></div></div></main>`;
   const controller = A.live && s.mode === 'live' && !s.host;
   let body;
   if (s.stage === 'lobby') body = lobbyStage(s);
@@ -441,7 +451,7 @@ function pageRoom() {
 function snapshotInputs() {
   const keep = {};
   for (const id of ['joinCode', 'joinName', 'hostName', 'configUrl', 'configKey']) { const el = document.getElementById(id); if (el) keep[id] = el.value; }
-  return { keep, focus: document.activeElement?.id };
+  return { keep, focus: document.activeElement?.id, kb: document.activeElement?.matches?.(':focus-visible') };
 }
 function restoreInputs({ keep, focus }) {
   for (const [id, v] of Object.entries(keep)) { const el = document.getElementById(id); if (el && v) el.value = v; }
@@ -469,7 +479,7 @@ function render() {
     appEl.querySelectorAll('.lb-row').forEach(el => {
       const old = before[el.dataset.id]; if (old === undefined) return;
       const dy = old - el.getBoundingClientRect().top;
-      if (dy && el.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 650, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      if (dy && el.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.2,.8,.2,1)' });
     });
     if (s && s.stage === 'leaderboard') { /* store ranks after showing them */ }
     if (s && s.stage === 'reveal') { A.lastRanks = Object.fromEntries((s.leaderboard || []).map((p, i) => [p.id, i])); }
@@ -611,8 +621,8 @@ async function onAction(btn) {
     case 'join': {
       const code = document.getElementById('joinCode')?.value.trim();
       const name = document.getElementById('joinName')?.value.trim();
-      if (!/^\d{6}$/.test(code || '')) { fail('The PIN is six digits.'); return; }
-      if (!name) { fail('Add a name so the board knows who you are.'); return; }
+      const okCode = checkField('joinCode', true), okName = checkField('joinName', true);
+      if (!okCode || !okName) { document.getElementById(okCode ? 'joinName' : 'joinCode')?.focus(); return; }
       await task(async () => { const r = await rpc('wwsd_join_room', { p_code: code, p_name: name }); await enterLive(r, false, name); }); return;
     }
     case 'option': { const i = Number(btn.dataset.value); if (btn.dataset.layer === 'say') A.draftSay = i; else A.draftThink = i; render(); return; }
@@ -644,7 +654,30 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.matches('#joinCode,#joinName')) { e.preventDefault(); onAction({ dataset: { action: 'join' } }); }
   if (e.key === 'Enter' && e.target.matches('#hostName')) { e.preventDefault(); if (A.catalogCount !== null) onAction({ dataset: { action: 'create' } }); }
 });
-document.addEventListener('input', e => { if (e.target.id === 'joinCode') e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); });
+const FIELD_RULES = {
+  joinCode: v => /^\d{6}$/.test(v) ? '' : v ? 'The PIN is six digits. Check the host’s screen.' : 'Enter the six-digit PIN from the host’s screen.',
+  joinName: v => v ? '' : 'Add a name so the leaderboard knows who you are.'
+};
+function checkField(id, force = false) {
+  const el = document.getElementById(id), err = document.getElementById(id + 'Err');
+  if (!el || !err) return true;
+  const v = el.value.trim();
+  if (!v && !force) { err.hidden = true; el.removeAttribute('aria-invalid'); return true; }
+  const msg = FIELD_RULES[id](v);
+  err.textContent = msg; err.hidden = !msg;
+  if (msg) el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid');
+  return !msg;
+}
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.option) { if (t.dataset.option === 'say') A.draftSay = Number(t.value); else A.draftThink = Number(t.value); render(); }
+  else if (t.hasAttribute('data-mode')) { A.hostName = document.getElementById('hostName')?.value || A.hostName; A.createMode = t.value; render(); }
+});
+document.addEventListener('focusout', e => { if (FIELD_RULES[e.target.id]) checkField(e.target.id); });
+document.addEventListener('input', e => {
+  if (e.target.id === 'joinCode') e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6);
+  if (FIELD_RULES[e.target.id] && e.target.getAttribute('aria-invalid')) checkField(e.target.id);
+});
 
 async function loadCatalog() {
   if (!IS_HOST_PAGE || !linked()) return;
