@@ -46,6 +46,28 @@ const A = {
   lastKey: '', lastRanks: {}
 };
 const linked = () => Boolean(A.config.url && A.config.anonKey);
+let pendingAdmission = null;
+function requestAdmission(intent) {
+  pendingAdmission = intent;
+  document.getElementById('admission').showModal();
+}
+async function acceptAdmission() {
+  const intent = pendingAdmission;
+  pendingAdmission = null;
+  document.getElementById('admission').close();
+  if (!intent) return;
+  await task(async () => {
+    if (intent.kind === 'create') {
+      A.hostName = intent.name;
+      const r = await rpc('wwsd_create_room_v2', { p_mode: intent.mode, p_rounds: intent.rounds });
+      const p = await rpc('wwsd_join_room', { p_code: r.code, p_name: intent.name });
+      await enterLive({ ...r, ...p }, true, intent.name);
+    } else {
+      const r = await rpc('wwsd_join_room', { p_code: intent.code, p_name: intent.name });
+      await enterLive(r, false, intent.name);
+    }
+  });
+}
 
 function tone(value) {
   let s = String(value ?? '');
@@ -609,22 +631,22 @@ async function onAction(btn) {
     case 'demo':
       endSync(); Object.assign(A, { live: false, host: true, room: null, roomCode: '482619', demoStage: 'lobby', demoRound: 0, demoVotes: {}, draftSay: null, draftThink: null, view: 'room', lastRanks: {} });
       A.state = makeDemoRoom(); render(); return;
-    case 'create':
-      await task(async () => {
-        const name = document.getElementById('hostName')?.value.trim() || 'Host';
-        const max = A.catalogCount ?? 10; const rounds = Math.min(A.createRounds, max);
-        A.hostName = name;
-        const r = await rpc('wwsd_create_room_v2', { p_mode: A.createMode, p_rounds: rounds });
-        const p = await rpc('wwsd_join_room', { p_code: r.code, p_name: name });
-        await enterLive({ ...r, ...p }, true, name);
-      }); return;
+    case 'create': {
+      const name = document.getElementById('hostName')?.value.trim() || 'Host';
+      const max = A.catalogCount ?? 10;
+      if (A.catalogCount === null) { fail('The case bank is still opening.'); return; }
+      requestAdmission({ kind: 'create', name, mode: A.createMode, rounds: Math.min(A.createRounds, max) });
+      return;
+    }
     case 'join': {
       const code = document.getElementById('joinCode')?.value.trim();
       const name = document.getElementById('joinName')?.value.trim();
       const okCode = checkField('joinCode', true), okName = checkField('joinName', true);
       if (!okCode || !okName) { document.getElementById(okCode ? 'joinName' : 'joinCode')?.focus(); return; }
-      await task(async () => { const r = await rpc('wwsd_join_room', { p_code: code, p_name: name }); await enterLive(r, false, name); }); return;
+      requestAdmission({ kind: 'join', code, name }); return;
     }
+    case 'acceptAdmission': await acceptAdmission(); return;
+    case 'declineAdmission': pendingAdmission = null; document.getElementById('admission').close(); return;
     case 'option': { const i = Number(btn.dataset.value); if (btn.dataset.layer === 'say') A.draftSay = i; else A.draftThink = i; render(); return; }
     case 'submit':
       await task(async () => {
@@ -643,6 +665,7 @@ async function onAction(btn) {
   }
 }
 function confirmLeave() { return A.state?.stage === 'finished' || window.confirm('Leave this game? You can rejoin with the same PIN, but under a new name.'); }
+document.getElementById('admission').addEventListener('close', () => { pendingAdmission = null; });
 
 document.addEventListener('click', e => {
   const btn = e.target.closest('[data-action]');
