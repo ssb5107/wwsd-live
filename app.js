@@ -323,11 +323,23 @@ function hostBar(s) {
   return `<div class="hostbar"><div class="hb-steps">${s.stage === 'lobby' ? '<span class="on">Lobby</span>' : steps.map(([k, v]) => `<span class="${s.stage === k ? 'on' : ''}">${v}</span>`).join('')}</div>${status}<button class="btn" data-action="advance" ${A.busy ? 'disabled' : ''}>${label}</button></div>`;
 }
 
+const joinBase = () => location.origin + location.pathname.replace(/index\.html$/, '');
+const inviteLink = code => joinBase() + '?room=' + encodeURIComponent(code);
+/* Scannable version of the invite link, drawn as one SVG path. Live rooms only: the demo PIN leads nowhere. */
+function joinQr(s) {
+  if (!A.live || typeof qrcode !== 'function' || !location.protocol.startsWith('http')) return '';
+  const qr = qrcode(0, 'M'); qr.addData(inviteLink(s.code)); qr.make();
+  const n = qr.getModuleCount(), quiet = 4, size = n + quiet * 2;
+  let d = '';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) d += `M${x + quiet} ${y + quiet}h1v1h-1z`;
+  return `<figure class="lobby-qr"><svg viewBox="0 0 ${size} ${size}" role="img" aria-label="QR code to join game ${esc(s.code)}" shape-rendering="crispEdges"><path d="${d}" fill="currentColor"/></svg><figcaption class="label">Scan to join</figcaption></figure>`;
+}
+
 function lobbyStage(s) {
-  const url = location.origin + location.pathname;
+  const url = joinBase();
   const names = (s.leaderboard || []).map(p => `<li>${esc(p.name)}</li>`).join('');
   if (s.mode === 'self' && s.host) {
-    return `<main class="lobby"><section class="lobby-pin"><p class="label">Game PIN</p><p class="bigpin">${esc(s.code)}</p>${location.protocol.startsWith('http') ? `<p class="lobby-url">${esc(url.replace(/^https?:\/\//, ''))}</p>` : ''}
+    return `<main class="lobby"><section class="lobby-pin"><p class="label">Game PIN</p><p class="bigpin">${esc(s.code)}</p>${location.protocol.startsWith('http') ? `<p class="lobby-url">${esc(url.replace(/^https?:\/\//, ''))}</p>` : ''}${joinQr(s)}
       <div class="row center"><button class="btn ghost small" data-action="copyInvite">Copy invite link</button></div></section>
       <section class="lobby-room"><h1 class="sheet-title">Self-paced room</h1><p class="lede">Players start as soon as they join and move through ${s.total_rounds} cases at their own speed. The board below fills in as they go.</p>${leaderboard(s)}</section></main>`;
   }
@@ -335,7 +347,7 @@ function lobbyStage(s) {
     return `<main class="waitcard"><p class="issue">You’re on the case</p><h1 class="sheet-title">${esc(A.room?.name || 'Detective')}, sit tight.</h1><p class="lede">The host will start the day shortly. Keep this screen open.</p><div class="dots"><i></i><i></i><i></i></div></main>`;
   }
   return `<main class="lobby">
-    <section class="lobby-pin"><p class="label">${location.protocol.startsWith('http') ? `Join at ${esc(url.replace(/^https?:\/\//, '').replace(/index\.html$/, ''))}` : 'Game PIN'}</p><p class="bigpin">${esc(s.code)}</p>
+    <section class="lobby-pin"><p class="label">${location.protocol.startsWith('http') ? `Join at ${esc(url.replace(/^https?:\/\//, ''))}` : 'Game PIN'}</p><p class="bigpin">${esc(s.code)}</p>${joinQr(s)}
       <div class="row center"><button class="btn ghost small" data-action="copyPin">Copy PIN</button><button class="btn ghost small" data-action="copyInvite">Copy invite link</button></div></section>
     <section class="lobby-room"><h1 class="sheet-title">In the room</h1><p class="label num">${s.players_count} ${s.players_count === 1 ? 'detective' : 'detectives'} so far</p><ul class="names">${names || '<li class="empty">No one yet. Put the PIN on the big screen.</li>'}</ul>
       <p class="lede">${s.total_rounds} cases, played in order from morning to the 4:59 PM final boss.</p></section>
@@ -659,7 +671,7 @@ async function onAction(btn) {
     case 'selfNext':
       await task(async () => { await rpc('wwsd_self_advance', { p_code: A.roomCode, p_token: A.playerToken }); A.draftSay = null; A.draftThink = null; await getState(true); }); return;
     case 'copyPin': await navigator.clipboard.writeText(A.state.code); toast('PIN copied'); return;
-    case 'copyInvite': await navigator.clipboard.writeText(location.origin + location.pathname + '?room=' + encodeURIComponent(A.state.code)); toast('Invite link copied'); return;
+    case 'copyInvite': await navigator.clipboard.writeText(inviteLink(A.state.code)); toast('Invite link copied'); return;
     case 'copyResult': await copyResult(); return;
     case 'shareCard': await shareCard(); return;
   }
@@ -714,7 +726,9 @@ async function loadCatalog() {
 async function boot() {
   render();
   let saved; try { saved = JSON.parse(localStorage.getItem(STORAGE) || 'null'); } catch {}
-  if (saved?.code && linked() && !params.get('room')) {
+  // A join link only blocks the saved seat when it points at a different game, so a refresh keeps players in.
+  const linkRoom = params.get('room');
+  if (saved?.code && linked() && (!linkRoom || (linkRoom === String(saved.code) && !saved.host))) {
     try {
       await ensureClient();
       Object.assign(A, { live: true, host: !!saved.host, room: { player_id: saved.player_id, name: saved.name }, roomCode: saved.code, roomId: saved.room_id, hostToken: saved.hostToken, playerToken: saved.playerToken, view: 'room' });

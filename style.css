@@ -341,6 +341,9 @@ body.with-hostbar .toast{bottom:112px}
 .lobby-pin .label{color:var(--muted-on-paper)}
 .bigpin{font:var(--w-display) var(--t-pin)/var(--lh-head) var(--display);letter-spacing:.06em;font-variant-numeric:tabular-nums;margin:var(--s-2) 0}
 .lobby-url{font-weight:var(--w-strong);margin:0}
+.lobby-qr{margin:0 0 var(--s-4)}
+.lobby-qr svg{display:block;width:clamp(184px,32svh,360px);height:auto;margin:0 auto}
+.lobby-qr .label{margin:0}
 .lobby-pin .btn.ghost{color:var(--ink-on-paper);border-color:var(--ink-on-paper)}
 .lobby-room{border:var(--line-1) solid var(--rule);background:var(--n-900);padding:var(--s-8)}
 .lobby-room h1{font-size:var(--fs-39)}
