@@ -473,10 +473,10 @@ body.with-hostbar .toast{bottom:112px}
 .admission-body{padding:var(--s-6) var(--s-8);font-size:var(--fs-16)}
 .admission-body>p:first-child{font-size:var(--fs-20);font-weight:var(--w-strong)}
 .admission-rules{list-style:none;counter-reset:rule;display:grid;gap:var(--s-2);padding:0;margin:var(--s-6) 0}
-.admission-rules li{counter-increment:rule;display:grid;grid-template-columns:56px 1fr;column-gap:var(--s-4);align-items:start;padding:var(--s-3);background:#e7dcc5;border-left:4px solid var(--n-950)}
-.admission-rules li::before{content:counter(rule,decimal-leading-zero);font:900 var(--fs-31)/1 var(--display);color:#8b471f}
+.admission-rules li{counter-increment:rule;display:block;padding:var(--s-3);background:#e7dcc5;border-left:4px solid var(--n-950);line-height:1.5}
+.admission-rules li::before{content:counter(rule,decimal-leading-zero);display:inline-block;min-width:2.4em;margin-right:var(--s-2);vertical-align:baseline;font:900 var(--fs-20)/1 var(--display);color:#8b471f}
 .admission-note{border-top:1px solid var(--rule-on-paper);padding-top:var(--s-3);color:var(--muted-on-paper);font-size:var(--fs-13)}
 .admission-actions{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:var(--s-3);padding:var(--s-4) var(--s-8);background:var(--n-100);border-top:3px solid var(--n-950)}
 .admission-actions .btn{white-space:normal;text-align:center}
 .admission-actions .btn.ghost{color:var(--ink-on-paper);border-color:var(--ink-on-paper)}
-@media(max-width:640px){.admission{width:calc(100vw - 12px);max-height:96svh}.admission-head{grid-template-columns:auto 1fr;padding:var(--s-4)}.admission h2{font-size:var(--fs-31)}.admission-seal{width:50px;height:50px;font-size:var(--fs-20)}.admission-stamp{grid-column:2;justify-self:start;transform:rotate(-3deg)}.admission-body{padding:var(--s-4)}.admission-rules li{grid-template-columns:42px 1fr;padding:var(--s-2)}.admission-actions{padding:var(--s-3);flex-direction:column-reverse}.admission-actions .btn{width:100%}}
+@media(max-width:640px){.admission{width:calc(100vw - 12px);max-height:96svh}.admission-head{grid-template-columns:auto 1fr;padding:var(--s-4)}.admission h2{font-size:var(--fs-31)}.admission-seal{width:50px;height:50px;font-size:var(--fs-16)}.admission-stamp{grid-column:2;justify-self:start;transform:rotate(-3deg)}.admission-body{padding:var(--s-4)}.admission-rules li{padding:var(--s-2)}.admission-actions{padding:var(--s-3);flex-direction:column-reverse}.admission-actions .btn{width:100%}}
